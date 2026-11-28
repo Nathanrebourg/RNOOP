@@ -43,6 +43,7 @@ struct PerformanceExperienceView: View {
     @State private var stressLoaded = false
     /// Today's in-progress Effort, scored from the strap HR since the day began (nil below the scorer's minimum).
     @State private var liveEffort: Double?
+    @AppStorage(NroopEffortTarget.storageKey) private var effortTargetsRaw = ""
     /// 5-minute HR buckets of the selected day for the "My day" activity timeline (one light read).
     @State private var dayHeartRate: [HRBucket] = []
     @AppStorage(DayCycleMode.storageKey) private var dayCycleModeRaw = DayCycleMode.sleepOnset.rawValue
@@ -271,7 +272,8 @@ struct PerformanceExperienceView: View {
         switch context.domain {
         case .today: todayContents(snapshot)
         case .sleep, .recovery, .effort:
-            DatedPerformanceScoreRing(domain: context.domain, value: displayedScore(context.domain, snapshot), large: true)
+            DatedPerformanceScoreRing(domain: context.domain, value: displayedScore(context.domain, snapshot), large: true,
+                                      target: ringTarget(context.domain, snapshot))
                 .frame(maxWidth: .infinity).padding(.vertical, NoopMetrics.space3)
             if context.domain == .effort, isLiveEffort(snapshot) { liveEffortCaption }
             if displayedScore(context.domain, snapshot) == nil { emptyState }
@@ -292,7 +294,8 @@ struct PerformanceExperienceView: View {
                         // WHOOP keeps the last computed cycle visible until the new one is scored.
                         let carried = current == nil && day == today ? snapshot.latestPrior(domain.metricKey) : nil
                         VStack(spacing: NoopMetrics.space2) {
-                            DatedPerformanceScoreRing(domain: domain, value: current ?? carried?.value)
+                            DatedPerformanceScoreRing(domain: domain, value: current ?? carried?.value,
+                                                      target: ringTarget(domain, snapshot))
                                 .opacity(carried == nil ? 1 : 0.6)
                             Text(domain.title.uppercased()).font(StrandFont.overline).tracking(PerformanceDesign.labelTracking)
                             if domain == .effort, carried == nil, isLiveEffort(snapshot) {
@@ -457,6 +460,13 @@ struct PerformanceExperienceView: View {
         if key == context.shiftedDay(by: -1) { return String(localized: "Yesterday") }
         guard let date = PerformanceContext.date(key) else { return key }
         return date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(AppLanguage.activeLocale))
+    }
+
+    /// Effort target on the stored 0–100 axis for the ring marker (whoop scale, today only).
+    private func ringTarget(_ domain: PerformanceContext.Domain, _ snapshot: PerformanceSnapshot) -> Double? {
+        guard domain == .effort, day == today, PerformanceFormat.effortScale == .whoop,
+              let target = NroopEffortTarget.value(day: day, raw: effortTargetsRaw, recovery: snapshot.value("recovery")) else { return nil }
+        return target / UnitFormatter.effortScaleFactor
     }
 
     /// The stored score, except today's Effort: max(stored, live) exactly like the classic Today screen.
@@ -1014,26 +1024,68 @@ struct PerformanceExperienceView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    /// NROOP's effort guide for today's recovery (CoupledView bands), on WHOOP's 0–21 scale only.
+    /// Adjustable daily Effort target (0–21), defaulting to NROOP's suggestion from today's recovery.
     @ViewBuilder private func effortTarget(_ snapshot: PerformanceSnapshot) -> some View {
         let recovery = snapshot.value("recovery")
-        if PerformanceFormat.effortScale == .whoop, let band = CoupledView.optimalStrainRange(recovery: recovery), let recovery {
+        let suggested = NroopEffortTarget.suggested(recovery: recovery)
+        if PerformanceFormat.effortScale == .whoop,
+           let target = NroopEffortTarget.value(day: day, raw: effortTargetsRaw, recovery: recovery) {
             let current = displayedScore(.effort, snapshot).map { UnitFormatter.effortValue($0, scale: .whoop) }
+            let customised = NroopEffortTarget.parse(effortTargetsRaw)[day] != nil
             PerformancePanel {
                 VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                    Label("Effort target", systemImage: "scope").font(StrandFont.headline)
-                    Text("\(band.lowerBound)–\(band.upperBound)").font(StrandFont.title2).monospacedDigit()
-                        .foregroundStyle(PerformanceDesign.effort)
+                    HStack {
+                        Label("Daily Effort target", systemImage: "scope").font(StrandFont.headline)
+                        Spacer()
+                        if let current {
+                            Text(effortStatusTitle(current: current, target: target)).font(StrandFont.subhead)
+                                .foregroundStyle(effortStatusColor(current: current, target: target))
+                        }
+                    }
+                    Stepper(value: Binding(get: { target },
+                                           set: { effortTargetsRaw = NroopEffortTarget.setting($0, day: day, in: effortTargetsRaw) }),
+                            in: NroopEffortTarget.range, step: 0.5) {
+                        Text("Target \(String(format: "%.1f", target)) / 21").font(StrandFont.title2).monospacedDigit()
+                            .foregroundStyle(PerformanceDesign.effort)
+                    }
                     if let current {
                         ProgressView(value: min(current, 21), total: 21)
-                            .tint(Double(band.lowerBound)...Double(band.upperBound) ~= current ? PerformanceDesign.recoveryHigh : PerformanceDesign.effort)
+                            .tint(effortStatusColor(current: current, target: target))
+                        let remaining = String(format: "%.1f", max(0, target - current))
+                        Text("Remaining to reach your target: \(remaining)")
+                            .font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
                     }
-                    let recoveryText = "\(Int(recovery.rounded())) %"
-                    Text("Suggested for a recovery of \(recoveryText). A NROOP guide, not WHOOP's Strain Coach.")
-                        .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if customised, let suggested {
+                        Button("Use the suggestion (\(String(format: "%.1f", suggested)))") {
+                            var values = NroopEffortTarget.parse(effortTargetsRaw)
+                            values[day] = nil
+                            effortTargetsRaw = NroopEffortTarget.encode(values)
+                        }.font(StrandFont.subhead)
+                    }
+                    if let recovery {
+                        let recoveryText = "\(Int(recovery.rounded())) %"
+                        Text("Suggestion based on a recovery of \(recoveryText). A NROOP guide, not WHOOP's Strain Coach.")
+                            .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
+        }
+    }
+
+    private func effortStatusTitle(current: Double, target: Double) -> String {
+        switch NroopEffortTarget.status(current: current, target: target) {
+        case .below: return String(localized: "Below target")
+        case .inZone: return String(localized: "In the zone")
+        case .above: return String(localized: "Above target")
+        }
+    }
+
+    private func effortStatusColor(current: Double, target: Double) -> Color {
+        switch NroopEffortTarget.status(current: current, target: target) {
+        case .below: return PerformanceDesign.effort
+        case .inZone: return PerformanceDesign.recoveryHigh
+        case .above: return PerformanceDesign.recoveryMedium
         }
     }
 

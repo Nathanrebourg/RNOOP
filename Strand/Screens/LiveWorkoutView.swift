@@ -69,6 +69,7 @@ struct LiveWorkoutView: View {
                     AnyView(timeBlock),
                     AnyView(heartRateBlock),
                     AnyView(effortGauge),
+                    AnyView(EffortTargetProgressView()),
                     AnyView(zoneSection),
                     AnyView(statsGrid),
                     // Live GPS distance + pace (#1195) — a self-gating leaf owning its own recorder

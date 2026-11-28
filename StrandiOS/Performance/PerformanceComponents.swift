@@ -85,6 +85,8 @@ struct DatedPerformanceScoreRing: View {
     let domain: PerformanceContext.Domain
     let value: Double?
     var large = false
+    /// Effort target on the stored 0–100 axis (draws a marker on the ring); nil for other rings.
+    var target: Double? = nil
     @ScaledMetric(relativeTo: .largeTitle) private var scoreSize = PerformanceDesign.scoreSize
     // Scores, including effort, arrive on the stored 0–100 axis. The display formatter
     // converts effort to 0–21; both axes therefore have the same ring fraction.
@@ -92,6 +94,16 @@ struct DatedPerformanceScoreRing: View {
     var body: some View {
         ZStack {
             Circle().stroke(StrandPalette.textPrimary.opacity(0.09), lineWidth: large ? PerformanceDesign.largeStroke : PerformanceDesign.smallStroke)
+            if let target = PerformanceContext.finite(target) {
+                GeometryReader { geo in
+                    let angle = (NoopMetrics.performanceRingRotation + min(1, max(0, target / 100)) * 360) * .pi / 180
+                    let radius = min(geo.size.width, geo.size.height) / 2
+                    Capsule().fill(StrandPalette.textPrimary)
+                        .frame(width: large ? 4 : 3, height: (large ? PerformanceDesign.largeStroke : PerformanceDesign.smallStroke) + 6)
+                        .rotationEffect(.radians(angle + .pi / 2))
+                        .position(x: geo.size.width / 2 + radius * cos(angle), y: geo.size.height / 2 + radius * sin(angle))
+                }
+            }
             if value != nil {
                 Circle().trim(from: 0, to: fraction)
                     .stroke(domain.tint(score: value), style: StrokeStyle(lineWidth: large ? PerformanceDesign.largeStroke : PerformanceDesign.smallStroke, lineCap: .round))

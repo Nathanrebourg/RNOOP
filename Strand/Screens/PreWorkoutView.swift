@@ -72,25 +72,6 @@ struct PreWorkoutView: View {
     }
 
     @ViewBuilder private var effortGuide: some View {
-        let recovery = model.repo.days.first(where: { $0.day == today })?.recovery
-        let scale = UnitPrefs.resolveEffortScale(UserDefaults.standard.string(forKey: UnitPrefs.effortScaleKey) ?? "")
-        if scale == .whoop, let recovery, let band = CoupledView.optimalStrainRange(recovery: recovery) {
-            VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                Label("Effort target", systemImage: "scope").font(StrandFont.headline)
-                Text(verbatim: "\(band.lowerBound)–\(band.upperBound)").font(StrandFont.title2).monospacedDigit()
-                    .foregroundStyle(PerformanceDesign.effort)
-                let recoveryText = "\(Int(recovery.rounded())) %"
-                Text("Suggested for a recovery of \(recoveryText). A NROOP guide, not WHOOP's Strain Coach.")
-                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(NoopMetrics.space4)
-            .background(PerformanceDesign.panelTop, in: RoundedRectangle(cornerRadius: PerformanceDesign.panelRadius))
-        } else {
-            Text("Effort target appears once today's recovery is scored.")
-                .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        EffortTargetProgressView(showsPicker: true)
     }
 }

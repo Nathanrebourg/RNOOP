@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Daily Effort target": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Daily Effort target"}}, "fr": {"stringUnit": {"state": "translated", "value": "Objectif d’Effort du jour"}}}},
+    "Target %@ / 21": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Target %@ / 21"}}, "fr": {"stringUnit": {"state": "translated", "value": "Objectif %@ / 21"}}}},
+    "Target": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Target"}}, "fr": {"stringUnit": {"state": "translated", "value": "Objectif"}}}},
+    "Below target": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Below target"}}, "fr": {"stringUnit": {"state": "translated", "value": "Sous l’objectif"}}}},
+    "In the zone": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "In the zone"}}, "fr": {"stringUnit": {"state": "translated", "value": "Dans la zone"}}}},
+    "Above target": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Above target"}}, "fr": {"stringUnit": {"state": "translated", "value": "Au-dessus"}}}},
+    "Remaining to reach your target: %@": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Remaining to reach your target: %@"}}, "fr": {"stringUnit": {"state": "translated", "value": "Reste à atteindre pour votre objectif : %@"}}}},
+    "Use the suggestion (%@)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Use the suggestion (%@)"}}, "fr": {"stringUnit": {"state": "translated", "value": "Revenir à la suggestion (%@)"}}}},
+    "Suggestion based on a recovery of %@. A NROOP guide, not WHOOP's Strain Coach.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Suggestion based on a recovery of %@. A NROOP guide, not WHOOP's Strain Coach."}}, "fr": {"stringUnit": {"state": "translated", "value": "Suggestion basée sur une récupération de %@. Un repère NROOP, pas le Strain Coach de WHOOP."}}}},
+    "About %lld min to reach your target at the pace of the last 10 minutes (estimate).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "About %lld min to reach your target at the pace of the last 10 minutes (estimate)."}}, "fr": {"stringUnit": {"state": "translated", "value": "Environ %lld min pour atteindre votre objectif au rythme des 10 dernières minutes (estimation)."}}}},
+    "Effort appears once enough heart rate has been recorded today.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Effort appears once enough heart rate has been recorded today."}}, "fr": {"stringUnit": {"state": "translated", "value": "L’Effort s’affiche dès qu’assez de fréquence cardiaque a été enregistrée aujourd’hui."}}}},
     "Strap battery unavailable": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Strap battery unavailable"}}, "fr": {"stringUnit": {"state": "translated", "value": "Batterie du bracelet indisponible"}}}},
     "My day": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "My day"}}, "fr": {"stringUnit": {"state": "translated", "value": "Ma journée"}}}},
     "Possible activity %@ · NROOP detection": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Possible activity %@ · NROOP detection"}}, "fr": {"stringUnit": {"state": "translated", "value": "Activité possible %@ · détection NROOP"}}}},
