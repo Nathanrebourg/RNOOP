@@ -12,7 +12,12 @@ struct PerformanceExperienceView: View {
     @EnvironmentObject private var repo: Repository
     @EnvironmentObject private var intelligence: IntelligenceEngine
     @EnvironmentObject private var profile: ProfileStore
-    @EnvironmentObject private var live: LiveState
+    /// NOT observed: LiveState publishes heart rate / R-R about once a second, which used to re-run this whole body.
+    /// Leaves below observe it; async code here just reads the captured reference.
+    @State private var liveBox = LiveStateBox()
+    private var liveHistoryReady: Bool { liveBox.state?.historyReady ?? false }
+    private var liveConnected: Bool { liveBox.state?.connected ?? false }
+    private var liveBackfilling: Bool { liveBox.state?.backfilling ?? false }
     @EnvironmentObject private var router: NavRouter
     @EnvironmentObject private var ble: BLEManager
     @Environment(\.dismiss) private var dismiss
@@ -46,6 +51,10 @@ struct PerformanceExperienceView: View {
     @AppStorage(NroopEffortTarget.storageKey) private var effortTargetsRaw = ""
     /// 5-minute HR buckets of the selected day for the "My day" activity timeline (one light read).
     @State private var dayHeartRate: [HRBucket] = []
+    /// Last night's 1-minute heart rate (today's home stress curve fills the night from it).
+    @State private var homeNightHR: [HRBucket] = []
+    /// Cached so the header does not re-walk the whole day history on every body evaluation.
+    @State private var streakCurrent = 0
     @AppStorage(DayCycleMode.storageKey) private var dayCycleModeRaw = DayCycleMode.sleepOnset.rawValue
     @AppStorage(HydrationStore.enabledKey) private var hydrationEnabled = false
     @AppStorage(WeeklyPlanGoals.sleepMinutesKey) private var planSleepMinutes = 480
@@ -104,10 +113,11 @@ struct PerformanceExperienceView: View {
             .padding(.bottom, NoopMetrics.space6)
         }
         .background(PerformanceBackground())
+        .background(LiveStateCapture(box: liveBox))
         .toolbar(.hidden, for: .navigationBar)
         // Like the classic Today pull-to-sync: a pull asks the strap for its stored history, not just a UI reload.
         .refreshable {
-            if live.historyReady { ble.syncNow() }
+            if liveHistoryReady { ble.syncNow() }
             await repo.refresh()
         }
         .task(id: loadID) {
@@ -145,24 +155,33 @@ struct PerformanceExperienceView: View {
             stressActivityMaskedHours = result?.result.activityMaskedHours ?? 0
             stressLoaded = true
         }
+        .task(id: "streak|\(repo.deviceId)|\(repo.refreshSeq)|\(repo.days.count)|\(today)") {
+            let days = repo.days
+            streakCurrent = StreakCalculator.streaks(dayKeys: days.map { $0.day },
+                                                     qualified: days.map { $0.recovery != nil }, today: today).current
+        }
         .task(id: "liveEffort|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(dayCycleModeRaw)") {
-            liveEffort = nil
-            guard day == today, context.domain == .today || context.domain == .effort else { return }
+            guard day == today, context.domain == .today || context.domain == .effort else { liveEffort = nil; return }
             // Like WHOOP, the Effort ring builds up during the day; re-read every few minutes while visible.
             while !Task.isCancelled {
                 let value = await computeLiveEffort()
                 guard !Task.isCancelled else { return }
-                liveEffort = value
+                if liveEffort != value { liveEffort = value }
                 try? await Task.sleep(nanoseconds: 180 * 1_000_000_000)
             }
         }
-        .task(id: "dayHR|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(context.domain.rawValue)") {
+        .task(id: "dayHR|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(context.domain.rawValue)|\(model.snapshot?.night?.session.endTs ?? 0)") {
             dayHeartRate = []
+            homeNightHR = []
             guard context.domain == .today, let noon = PerformanceSnapshotModel.localNoon(day) else { return }
+            if day == today, let night = model.snapshot?.night {
+                let nightBuckets = await repo.hrBuckets(from: night.session.effectiveStartTs, to: night.session.endTs, bucketSeconds: 60)
+                if !Task.isCancelled { homeNightHR = nightBuckets }
+            }
             let start = Calendar.current.startOfDay(for: noon)
             let end = min(Date(), Calendar.current.date(byAdding: .day, value: 1, to: start) ?? Date())
             let buckets = await repo.hrBuckets(from: Int(start.timeIntervalSince1970), to: Int(end.timeIntervalSince1970), bucketSeconds: 300)
-            if !Task.isCancelled { dayHeartRate = buckets }
+            if !Task.isCancelled { dayHeartRate = buckets.sorted { $0.ts < $1.ts } }
         }
         .task(id: "\(repo.deviceId)|\(repo.refreshSeq)|\(today)") {
             planReady = false
@@ -197,13 +216,9 @@ struct PerformanceExperienceView: View {
                 ProfileAvatarView(imageData: profile.avatarImageData, size: 36)
                     .frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter)
             }.accessibilityLabel("Profile and settings")
-            let days = repo.days
-            let streak = StreakCalculator.streaks(dayKeys: days.map { $0.day },
-                                                   qualified: days.map { $0.recovery != nil },
-                                                   today: today)
-            Label("\(streak.current)", systemImage: "flame.fill")
+            Label("\(streakCurrent)", systemImage: "flame.fill")
                 .font(StrandFont.caption).monospacedDigit()
-                .accessibilityLabel("\(streak.current) days in a row")
+                .accessibilityLabel("\(streakCurrent) days in a row")
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 Button { shiftDay(-1) } label: { Image(systemName: "chevron.left").frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter) }.accessibilityLabel("Previous day")
@@ -214,7 +229,7 @@ struct PerformanceExperienceView: View {
             }.background(StrandPalette.textPrimary.opacity(0.035), in: Capsule())
             Spacer(minLength: 0)
             Button { router.openDevices() } label: {
-                StrapBatteryGlyph(percent: live.activeIsWhoop ? live.batteryPct : nil)
+                StrapBatteryLeaf(box: liveBox)
                     .frame(minWidth: PerformanceDesign.controlDiameter, minHeight: PerformanceDesign.controlDiameter)
             }.accessibilityLabel("Manage devices")
         }.foregroundStyle(StrandPalette.textPrimary).font(StrandFont.caption)
@@ -349,26 +364,10 @@ struct PerformanceExperienceView: View {
 
     /// Why today's cycle has no score yet, read from real state only, plus a manual sync + re-score.
     private func unscoredTodayStatus(_ snapshot: PerformanceSnapshot) -> some View {
-        let reason: String
-        if intelligence.computing {
-            reason = String(localized: "Calculating today's scores…")
-        } else if live.backfilling {
-            reason = String(localized: "Syncing last night from the strap…")
-        } else if snapshot.night != nil || !snapshot.sleepSessions.isEmpty {
-            reason = String(localized: "Night detected, today's scores are not calculated yet.")
-        } else if !live.connected {
-            reason = String(localized: "Strap not connected: last night is not synced yet.")
-        } else if let last = live.lastSyncedAt {
-            let time = Date(timeIntervalSince1970: last).formatted(.dateTime.hour().minute().locale(AppLanguage.activeLocale))
-            reason = String(localized: "No sleep detected for last night (last strap sync \(time)).")
-        } else {
-            reason = String(localized: "Last night is not synced yet.")
-        }
+        let nightDetected = snapshot.night != nil || !snapshot.sleepSessions.isEmpty
         return PerformancePanel {
             VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                Label(reason, systemImage: "info.circle")
-                    .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                UnscoredReasonLabel(nightDetected: nightDetected)
                 if let note = intelligence.note, !note.isEmpty {
                     Text(note).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -406,18 +405,18 @@ struct PerformanceExperienceView: View {
         defer { recalcPhase = nil }
         // 1. Strap sync.
         let syncNote: String
-        if live.connected && live.historyReady {
+        if liveConnected && liveHistoryReady {
             recalcPhase = String(localized: "Syncing last night from the strap…")
             ble.syncNow()
             var elapsed = 0
-            while !live.backfilling && elapsed < 6 {
+            while !liveBackfilling && elapsed < 6 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000); elapsed += 1
             }
-            let started = live.backfilling
-            while live.backfilling && elapsed < 90 {
+            let started = liveBackfilling
+            while liveBackfilling && elapsed < 90 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000); elapsed += 1
             }
-            if live.backfilling {
+            if liveBackfilling {
                 syncNote = String(localized: "Strap sync still running after 90 s.")
             } else if started {
                 syncNote = String(localized: "Strap sync finished.")
@@ -753,6 +752,11 @@ struct PerformanceExperienceView: View {
         let hours = day == today ? stressTimeline : []
         let latest = hours.last(where: \.hasData)?.level
         let value = latest ?? snapshot.stress
+        let dayStart = PerformanceSnapshotModel.localNoon(day).map { Calendar.current.startOfDay(for: $0) } ?? Date()
+        let night = snapshot.night.map { (start: $0.session.effectiveStartTs, end: $0.session.endTs) }
+        let series = day == today
+            ? DayStressSeries.build(timeline: hours, night: night, nightHeartRate: homeNightHR, dayStart: dayStart, now: Date())
+            : nil
         return NavigationLink(value: TabRoute.stress) {
             PerformancePanel {
                 VStack(alignment: .leading, spacing: NoopMetrics.space2) {
@@ -766,16 +770,15 @@ struct PerformanceExperienceView: View {
                         Text(latest != nil ? String(localized: "Latest hourly estimate") : String(localized: "Daily proxy, 0–3"))
                             .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
                     }
-                    if latest != nil {
-                        DaytimeLoadLine(hours: hours)
-                        let scored = hours.compactMap(\.level)
-                        let low = scored.filter { $0 < 1 }.count
-                        let medium = scored.filter { $0 >= 1 && $0 < 2 }.count
-                        let high = scored.filter { $0 >= 2 }.count
-                        Text("Low \(low) h · Medium \(medium) h · High \(high) h")
+                    if let series, !series.isEmpty {
+                        DayStressChart(series: series, dayStart: dayStart, now: Date())
+                        let low = PerformanceFormat.duration(Double(series.lowMinutes))
+                        let medium = PerformanceFormat.duration(Double(series.mediumMinutes))
+                        let high = PerformanceFormat.duration(Double(series.highMinutes))
+                        Text("Low \(low) · Medium \(medium) · High \(high)")
                             .font(StrandFont.footnote).monospacedDigit().foregroundStyle(StrandPalette.textSecondary)
                             .lineLimit(1).minimumScaleFactor(0.7)
-                        Text("NROOP estimate from your heart rate and HRV")
+                        Text("NROOP estimate from your heart rate and HRV. Night: heart rate above its calmest level. Bands: sleep and exertion hours, which are not scored as stress.")
                             .font(StrandFont.overline).foregroundStyle(StrandPalette.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if day != today {
@@ -1290,7 +1293,7 @@ struct PerformanceExperienceView: View {
             }
             runStart = nil; count = 0
         }
-        for bucket in dayHeartRate.sorted(by: { $0.ts < $1.ts }) {
+        for bucket in dayHeartRate {
             let elevated = bucket.bpm.isFinite && bucket.bpm >= zone2
             if elevated, runStart != nil, bucket.ts - last <= 300 { last = bucket.ts; count += 1 }
             else if elevated { close(); runStart = bucket.ts; last = bucket.ts; count = 1 }

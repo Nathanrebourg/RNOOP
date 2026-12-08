@@ -502,14 +502,18 @@ final class PerformanceSnapshotModel: ObservableObject {
             let start = Int(range.start.timeIntervalSince1970)
             let end = min(Int(range.end.timeIntervalSince1970), Int(Date().timeIntervalSince1970))
             let samples = await repo.hrSamples(from: start, to: end, limit: 100_000)
-            let valid = samples.filter { $0.ts >= start && $0.ts < end && (30...220).contains($0.bpm) }
-            if valid.count > 1, profile.hrMax.isFinite, profile.hrMax > 0 {
-                let zones = HRZones.zones(maxHR: profile.hrMax)
-                let time = HRZones.timeInZone(valid, zoneSet: zones)
-                addFallback((1...3).reduce(0.0) { $0 + time.seconds(inZone: $1) } / 60,
-                            key: "hr_zones13_min", to: &result)
-                addFallback((4...5).reduce(0.0) { $0 + time.seconds(inZone: $1) } / 60,
-                            key: "hr_zones45_min", to: &result)
+            let hrMax = profile.hrMax
+            // Up to 100 000 samples: filter and integrate off the main actor so the home screen stays smooth.
+            let minutes: (low: Double, high: Double)? = await Task.detached(priority: .utility) {
+                let valid = samples.filter { $0.ts >= start && $0.ts < end && (30...220).contains($0.bpm) }
+                guard valid.count > 1, hrMax.isFinite, hrMax > 0 else { return nil }
+                let time = HRZones.timeInZone(valid, zoneSet: HRZones.zones(maxHR: hrMax))
+                return ((1...3).reduce(0.0) { $0 + time.seconds(inZone: $1) } / 60,
+                        (4...5).reduce(0.0) { $0 + time.seconds(inZone: $1) } / 60)
+            }.value
+            if let minutes {
+                addFallback(minutes.low, key: "hr_zones13_min", to: &result)
+                addFallback(minutes.high, key: "hr_zones45_min", to: &result)
             }
         }
     }

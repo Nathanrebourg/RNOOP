@@ -93,6 +93,7 @@ struct DatedPerformanceScoreRing: View {
     private var fraction: Double { min(1, max(0, (PerformanceContext.finite(value) ?? 0) / 100)) }
     var body: some View {
         ZStack {
+            ZStack {
             Circle().stroke(StrandPalette.textPrimary.opacity(0.09), lineWidth: large ? PerformanceDesign.largeStroke : PerformanceDesign.smallStroke)
             if let target = PerformanceContext.finite(target) {
                 GeometryReader { geo in
@@ -110,6 +111,9 @@ struct DatedPerformanceScoreRing: View {
                     .rotationEffect(.degrees(NoopMetrics.performanceRingRotation))
                     .shadow(color: domain.tint(score: value).opacity(0.3), radius: NoopMetrics.space2)
             }
+            }
+            // Rasterised once: the glow shadow no longer costs an off-screen pass on every scroll frame.
+            .drawingGroup()
             VStack(spacing: NoopMetrics.space2) {
                 if large { Text(verbatim: "NROOP").font(StrandFont.overline).tracking(PerformanceDesign.labelTracking).foregroundStyle(StrandPalette.textSecondary) }
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -180,15 +184,7 @@ struct PerformanceMeasureRow: View {
             }
             Spacer(minLength: NoopMetrics.space2)
             if spark.count >= 2 {
-                Chart(Array(spark.enumerated()), id: \.offset) { item in
-                    LineMark(x: .value("Day", item.offset), y: .value("Value", item.element))
-                        .foregroundStyle(PerformanceDesign.sleep)
-                        .interpolationMethod(.monotone)
-                }
-                .chartXAxis(.hidden).chartYAxis(.hidden)
-                .chartYScale(domain: .automatic(includesZero: false))
-                .frame(width: 56, height: 24)
-                .accessibilityHidden(true)
+                Sparkline(values: spark).frame(width: 56, height: 24).accessibilityHidden(true)
             }
             VStack(alignment: .trailing, spacing: 2) {
                 Text(value).font(StrandFont.title2).foregroundStyle(StrandPalette.textPrimary).monospacedDigit().minimumScaleFactor(0.7)
@@ -283,6 +279,24 @@ struct StrapBatteryGlyph: View {
 }
 
 /// NROOP coach button: a dark circle, thin light ring and a clean "N" monogram (own mark).
+/// Lightweight sparkline (one Path, no Charts view) for the dashboard rows.
+struct Sparkline: View {
+    let values: [Double]
+    var body: some View {
+        Canvas { context, size in
+            guard let low = values.min(), let high = values.max(), values.count >= 2 else { return }
+            let span = max(high - low, 0.0001)
+            var path = Path()
+            for (index, value) in values.enumerated() {
+                let point = CGPoint(x: size.width * CGFloat(index) / CGFloat(values.count - 1),
+                                    y: size.height * (1 - CGFloat((value - low) / span)))
+                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            context.stroke(path, with: .color(PerformanceDesign.sleep), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+        }
+    }
+}
+
 struct PerformanceCoachSymbol: View {
     var diameter: CGFloat = PerformanceDesign.coachSymbolDiameter
     var body: some View {
@@ -351,6 +365,62 @@ struct PerformanceLegacyContextReset: ViewModifier {
     @EnvironmentObject private var router: NavRouter
     func body(content: Content) -> some View {
         content.onAppear { router.performanceContext = nil }
+    }
+}
+#endif
+
+#if os(iOS)
+/// Holds the LiveState reference WITHOUT subscribing to it, so the big dashboard body does not
+/// re-run on every heart-rate or R-R packet (about once a second).
+final class LiveStateBox {
+    var state: LiveState?
+}
+
+/// Zero-size leaf that captures the environment's LiveState into a `LiveStateBox`. It re-renders on live
+/// ticks, but it draws nothing, so the dashboard does not.
+struct LiveStateCapture: View {
+    let box: LiveStateBox
+    @EnvironmentObject private var live: LiveState
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .onAppear { box.state = live }
+            .task(id: ObjectIdentifier(live)) { box.state = live }
+    }
+}
+
+/// Strap battery read-out as a leaf: only this small view observes the (fast-changing) LiveState.
+struct StrapBatteryLeaf: View {
+    let box: LiveStateBox
+    @EnvironmentObject private var live: LiveState
+    var body: some View {
+        StrapBatteryGlyph(percent: live.activeIsWhoop ? live.batteryPct : nil)
+    }
+}
+
+/// The "why is today unscored" sentence, from real state only, as a leaf for the same reason.
+struct UnscoredReasonLabel: View {
+    let nightDetected: Bool
+    @EnvironmentObject private var live: LiveState
+    @EnvironmentObject private var intelligence: IntelligenceEngine
+    var body: some View {
+        Label(reason, systemImage: "info.circle")
+            .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+    private var reason: String {
+        if intelligence.computing {
+            return String(localized: "Calculating today's scores…")
+        } else if live.backfilling {
+            return String(localized: "Syncing last night from the strap…")
+        } else if nightDetected {
+            return String(localized: "Night detected, today's scores are not calculated yet.")
+        } else if !live.connected {
+            return String(localized: "Strap not connected: last night is not synced yet.")
+        } else if let last = live.lastSyncedAt {
+            let time = Date(timeIntervalSince1970: last).formatted(.dateTime.hour().minute().locale(AppLanguage.activeLocale))
+            return String(localized: "No sleep detected for last night (last strap sync \(time)).")
+        }
+        return String(localized: "Last night is not synced yet.")
     }
 }
 #endif

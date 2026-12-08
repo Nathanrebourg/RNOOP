@@ -94,7 +94,8 @@ final class DayEffortTracker: ObservableObject {
         }.value
         guard !Task.isCancelled else { return }
         let effective = StrainScorer.effectiveEffort(live: result.0, stored: stored)
-        current = effective.map { $0 * (21.0 / 100.0) }
-        ratePerMinute = result.1
+        let newCurrent = effective.map { $0 * (21.0 / 100.0) }
+        if current != newCurrent { current = newCurrent }
+        if ratePerMinute != result.1 { ratePerMinute = result.1 }
     }
 }

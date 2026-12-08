@@ -1,6 +1,8 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Low %@ · Medium %@ · High %@": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Low %@ · Medium %@ · High %@"}}, "fr": {"stringUnit": {"state": "translated", "value": "Bas %@ · Moyen %@ · Haut %@"}}}},
+    "NROOP estimate from your heart rate and HRV. Night: heart rate above its calmest level. Bands: sleep and exertion hours, which are not scored as stress.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "NROOP estimate from your heart rate and HRV. Night: heart rate above its calmest level. Bands: sleep and exertion hours, which are not scored as stress."}}, "fr": {"stringUnit": {"state": "translated", "value": "Estimation NROOP à partir de votre FC et de votre VFC. Nuit : FC au-dessus de son niveau le plus calme. Bandes : sommeil et heures d’effort, non comptées comme du stress."}}}},
     "Daily Effort target": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Daily Effort target"}}, "fr": {"stringUnit": {"state": "translated", "value": "Objectif d’Effort du jour"}}}},
     "Target %@ / 21": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Target %@ / 21"}}, "fr": {"stringUnit": {"state": "translated", "value": "Objectif %@ / 21"}}}},
     "Target": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Target"}}, "fr": {"stringUnit": {"state": "translated", "value": "Objectif"}}}},
