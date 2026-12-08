@@ -184,7 +184,7 @@ struct PerformanceMeasureRow: View {
             }
             Spacer(minLength: NoopMetrics.space2)
             if spark.count >= 2 {
-                Sparkline(values: spark).frame(width: 56, height: 24).accessibilityHidden(true)
+                PerformanceMiniSparkline(values: spark).frame(width: 56, height: 24).accessibilityHidden(true)
             }
             VStack(alignment: .trailing, spacing: 2) {
                 Text(value).font(StrandFont.title2).foregroundStyle(StrandPalette.textPrimary).monospacedDigit().minimumScaleFactor(0.7)
@@ -280,7 +280,7 @@ struct StrapBatteryGlyph: View {
 
 /// NROOP coach button: a dark circle, thin light ring and a clean "N" monogram (own mark).
 /// Lightweight sparkline (one Path, no Charts view) for the dashboard rows.
-struct Sparkline: View {
+struct PerformanceMiniSparkline: View {
     let values: [Double]
     var body: some View {
         Canvas { context, size in
