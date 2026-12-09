@@ -51,6 +51,14 @@ struct PerformanceExperienceView: View {
     @AppStorage(NroopEffortTarget.storageKey) private var effortTargetsRaw = ""
     /// 5-minute HR buckets of the selected day for the "My day" activity timeline (one light read).
     @State private var dayHeartRate: [HRBucket] = []
+    /// Plot-ready « Ma journée » points, prepared once when the buckets load (not in body).
+    @State private var dayPoints: [TimelinePoint] = []
+    /// Day + device the HR / stress state belongs to: a refresh of the same day keeps the old values on
+    /// screen until the new ones arrive (no collapsing card, no scroll jump).
+    @State private var dayHRKey = ""
+    @State private var stressKey = ""
+    /// Stress chart series, rebuilt only when its inputs change.
+    @State private var stressSeries: DayStressSeries?
     /// Last night's 1-minute heart rate (today's home stress curve fills the night from it).
     @State private var homeNightHR: [HRBucket] = []
     /// Cached so the header does not re-walk the whole day history on every body evaluation.
@@ -114,6 +122,8 @@ struct PerformanceExperienceView: View {
         }
         .background(PerformanceBackground())
         .background(LiveStateCapture(box: liveBox))
+        // WHOOP-style top scrim: scrolled cards never sit under the clock / Dynamic Island.
+        .overlay(alignment: .top) { StatusBarScrim() }
         .toolbar(.hidden, for: .navigationBar)
         // Like the classic Today pull-to-sync: a pull asks the strap for its stored history, not just a UI reload.
         .refreshable {
@@ -145,15 +155,21 @@ struct PerformanceExperienceView: View {
         }
         .sheet(isPresented: $showCoachLauncher) { CoachLauncherSheet() }
         .task(id: "stress|\(repo.deviceId)|\(dataRevision)|\(day)|\(PuffinExperiment.stressPersonalBaselineEnabled)") {
-            stressTimeline = []
-            stressActivityMaskedHours = 0
-            stressLoaded = false
-            guard day == today else { return }
+            let key = "\(repo.deviceId)|\(day)"
+            if stressKey != key { stressTimeline = []; stressActivityMaskedHours = 0; stressLoaded = false; stressKey = key }
+            guard day == today else { stressTimeline = []; stressLoaded = false; return }
             let result = await StressDayCurve.today(repo: repo, personalBaseline: PuffinExperiment.stressPersonalBaselineEnabled)
             guard !Task.isCancelled else { return }
             stressTimeline = result?.result.timeline ?? []
             stressActivityMaskedHours = result?.result.activityMaskedHours ?? 0
             stressLoaded = true
+        }
+        .task(id: "stressSeries|\(day)|\(stressTimeline.count)|\(stressTimeline.last?.startTs ?? 0)|\(stressTimeline.last?.level ?? -1)|\(homeNightHR.count)|\(homeNightHR.last?.ts ?? 0)|\(model.snapshot?.night?.session.endTs ?? 0)") {
+            guard day == today else { stressSeries = nil; return }
+            let dayStart = PerformanceSnapshotModel.localNoon(day).map { Calendar.current.startOfDay(for: $0) } ?? Date()
+            let night = model.snapshot?.night.map { (start: $0.session.effectiveStartTs, end: $0.session.endTs) }
+            stressSeries = DayStressSeries.build(timeline: stressTimeline, night: night, nightHeartRate: homeNightHR,
+                                                 dayStart: dayStart, now: Date())
         }
         .task(id: "streak|\(repo.deviceId)|\(repo.refreshSeq)|\(repo.days.count)|\(today)") {
             let days = repo.days
@@ -171,8 +187,8 @@ struct PerformanceExperienceView: View {
             }
         }
         .task(id: "dayHR|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(context.domain.rawValue)|\(model.snapshot?.night?.session.endTs ?? 0)") {
-            dayHeartRate = []
-            homeNightHR = []
+            let key = "\(repo.deviceId)|\(day)|\(context.domain.rawValue)"
+            if dayHRKey != key { dayHeartRate = []; dayPoints = []; homeNightHR = []; dayHRKey = key }
             guard context.domain == .today, let noon = PerformanceSnapshotModel.localNoon(day) else { return }
             if day == today, let night = model.snapshot?.night {
                 let nightBuckets = await repo.hrBuckets(from: night.session.effectiveStartTs, to: night.session.endTs, bucketSeconds: 60)
@@ -181,7 +197,11 @@ struct PerformanceExperienceView: View {
             let start = Calendar.current.startOfDay(for: noon)
             let end = min(Date(), Calendar.current.date(byAdding: .day, value: 1, to: start) ?? Date())
             let buckets = await repo.hrBuckets(from: Int(start.timeIntervalSince1970), to: Int(end.timeIntervalSince1970), bucketSeconds: 300)
-            if !Task.isCancelled { dayHeartRate = buckets.sorted { $0.ts < $1.ts } }
+            guard !Task.isCancelled else { return }
+            let sorted = buckets.sorted { $0.ts < $1.ts }
+            dayHeartRate = sorted
+            dayPoints = sorted.filter { $0.bpm.isFinite && $0.bpm > 0 }
+                .map { TimelinePoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), bpm: $0.bpm) }
         }
         .task(id: "\(repo.deviceId)|\(repo.refreshSeq)|\(today)") {
             planReady = false
@@ -300,7 +320,8 @@ struct PerformanceExperienceView: View {
     }
 
     private func todayContents(_ snapshot: PerformanceSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: NoopMetrics.space5) {
+        // Lazy: cards below the fold (charts, lists) are only built and laid out when scrolled to.
+        LazyVStack(alignment: .leading, spacing: NoopMetrics.space5) {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: NoopMetrics.space5)) : AnyLayout(HStackLayout(spacing: NoopMetrics.space2))
             layout {
                 ForEach([PerformanceContext.Domain.sleep, .recovery, .effort], id: \.self) { domain in
@@ -310,7 +331,8 @@ struct PerformanceExperienceView: View {
                         let carried = current == nil && day == today ? snapshot.latestPrior(domain.metricKey) : nil
                         VStack(spacing: NoopMetrics.space2) {
                             DatedPerformanceScoreRing(domain: domain, value: current ?? carried?.value,
-                                                      target: ringTarget(domain, snapshot))
+                                                      target: ringTarget(domain, snapshot),
+                                                      pending: carried != nil && intelligence.computing)
                                 .opacity(carried == nil ? 1 : 0.6)
                             Text(domain.title.uppercased()).font(StrandFont.overline).tracking(PerformanceDesign.labelTracking)
                             if domain == .effort, carried == nil, isLiveEffort(snapshot) {
@@ -753,10 +775,7 @@ struct PerformanceExperienceView: View {
         let latest = hours.last(where: \.hasData)?.level
         let value = latest ?? snapshot.stress
         let dayStart = PerformanceSnapshotModel.localNoon(day).map { Calendar.current.startOfDay(for: $0) } ?? Date()
-        let night = snapshot.night.map { (start: $0.session.effectiveStartTs, end: $0.session.endTs) }
-        let series = day == today
-            ? DayStressSeries.build(timeline: hours, night: night, nightHeartRate: homeNightHR, dayStart: dayStart, now: Date())
-            : nil
+        let series = day == today ? stressSeries : nil
         return NavigationLink(value: TabRoute.stress) {
             PerformancePanel {
                 VStack(alignment: .leading, spacing: NoopMetrics.space2) {
@@ -1304,8 +1323,7 @@ struct PerformanceExperienceView: View {
     }
 
     @ViewBuilder private func dayTimeline(_ snapshot: PerformanceSnapshot) -> some View {
-        let points = dayHeartRate.filter { $0.bpm.isFinite && $0.bpm > 0 }
-            .map { TimelinePoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), bpm: $0.bpm) }
+        let points = dayPoints
         if points.count >= 6, let first = points.first?.date, let lastDate = points.last?.date {
             let spans = timelineSpans(snapshot).filter { $0.end > first && $0.start < lastDate }
             let top = (points.map(\.bpm).max() ?? 150) + 18

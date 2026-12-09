@@ -87,50 +87,85 @@ struct DatedPerformanceScoreRing: View {
     var large = false
     /// Effort target on the stored 0–100 axis (draws a marker on the ring); nil for other rings.
     var target: Double? = nil
+    /// Neutral look (empty track, dash) while today's score is still being computed, instead of a stale
+    /// value that would then snap to the new one.
+    var pending = false
     @ScaledMetric(relativeTo: .largeTitle) private var scoreSize = PerformanceDesign.scoreSize
+    /// Value currently drawn; animated towards `value` whenever the real score arrives or changes.
+    @State private var shown: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     // Scores, including effort, arrive on the stored 0–100 axis. The display formatter
     // converts effort to 0–21; both axes therefore have the same ring fraction.
-    private var fraction: Double { min(1, max(0, (PerformanceContext.finite(value) ?? 0) / 100)) }
+    private var resolved: Double? { pending ? nil : PerformanceContext.finite(value) }
+    private var lineWidth: CGFloat { large ? PerformanceDesign.largeStroke : PerformanceDesign.smallStroke }
+
     var body: some View {
+        let tint = domain.tint(score: resolved)
+        let fraction = min(1, max(0, shown / 100))
         ZStack {
-            ZStack {
-            Circle().stroke(StrandPalette.textPrimary.opacity(0.09), lineWidth: large ? PerformanceDesign.largeStroke : PerformanceDesign.smallStroke)
+            Circle().stroke(StrandPalette.textPrimary.opacity(0.09), lineWidth: lineWidth)
+            if resolved != nil {
+                // Cheap vector glow: a wider translucent stroke under the arc. No blur, no shadow, no
+                // off-screen pass, so nothing is re-rasterised while scrolling and edges stay sharp.
+                Circle().trim(from: 0, to: fraction)
+                    .stroke(tint.opacity(0.16), style: StrokeStyle(lineWidth: lineWidth * 2.2, lineCap: .round))
+                    .rotationEffect(.degrees(NoopMetrics.performanceRingRotation))
+                Circle().trim(from: 0, to: fraction)
+                    .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(NoopMetrics.performanceRingRotation))
+            }
             if let target = PerformanceContext.finite(target) {
                 GeometryReader { geo in
                     let angle = (NoopMetrics.performanceRingRotation + min(1, max(0, target / 100)) * 360) * .pi / 180
                     let radius = min(geo.size.width, geo.size.height) / 2
                     Capsule().fill(StrandPalette.textPrimary)
-                        .frame(width: large ? 4 : 3, height: (large ? PerformanceDesign.largeStroke : PerformanceDesign.smallStroke) + 6)
+                        .frame(width: large ? 4 : 3, height: lineWidth + 6)
                         .rotationEffect(.radians(angle + .pi / 2))
                         .position(x: geo.size.width / 2 + radius * cos(angle), y: geo.size.height / 2 + radius * sin(angle))
                 }
             }
-            if value != nil {
-                Circle().trim(from: 0, to: fraction)
-                    .stroke(domain.tint(score: value), style: StrokeStyle(lineWidth: large ? PerformanceDesign.largeStroke : PerformanceDesign.smallStroke, lineCap: .round))
-                    .rotationEffect(.degrees(NoopMetrics.performanceRingRotation))
-                    .shadow(color: domain.tint(score: value).opacity(0.3), radius: NoopMetrics.space2)
-            }
-            }
-            // Rasterised once: the glow shadow no longer costs an off-screen pass on every scroll frame.
-            .drawingGroup()
             VStack(spacing: NoopMetrics.space2) {
                 if large { Text(verbatim: "NROOP").font(StrandFont.overline).tracking(PerformanceDesign.labelTracking).foregroundStyle(StrandPalette.textSecondary) }
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(domain == .effort ? PerformanceFormat.effort(value) : PerformanceFormat.number(value))
+                    RingScoreText(value: resolved == nil ? nil : shown, effort: domain == .effort)
                         .font(StrandFont.rounded(large ? min(scoreSize, PerformanceDesign.scoreSize * 1.5) : PerformanceDesign.compactScoreSize))
-                    if domain != .effort, value != nil {
+                    if domain != .effort, resolved != nil {
                         Text(verbatim: "%").font(StrandFont.rounded(large ? PerformanceDesign.suffixSize : PerformanceDesign.compactSuffixSize))
                     }
-                }.foregroundStyle(StrandPalette.textPrimary).monospacedDigit().minimumScaleFactor(0.7).lineLimit(1)
+                }.foregroundStyle(StrandPalette.textPrimary.opacity(pending ? 0.45 : 1)).monospacedDigit().minimumScaleFactor(0.7).lineLimit(1)
                 if large { Text(domain.title.uppercased()).font(StrandFont.overline).tracking(PerformanceDesign.labelTracking) }
             }
         }
         .padding(large ? NoopMetrics.space2 : NoopMetrics.space1)
         .frame(maxWidth: large ? PerformanceDesign.largeRing : PerformanceDesign.smallRing)
         .aspectRatio(1, contentMode: .fit)
+        .onAppear { animate(to: resolved) }
+        .onChange(of: resolved) { _, newValue in animate(to: newValue) }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(domain.title), \(domain == .effort ? PerformanceFormat.effort(value) : PerformanceFormat.number(value))")
+        .accessibilityLabel("\(domain.title), \(domain == .effort ? PerformanceFormat.effort(resolved) : PerformanceFormat.number(resolved))")
+    }
+
+    /// Fills from 0 the first time, or from the previous value on an update, once the real score is known.
+    /// Re-appearing with the same value (scrolling back, tab switch) does nothing.
+    private func animate(to newValue: Double?) {
+        guard let newValue else { shown = 0; return }
+        guard shown != newValue else { return }
+        if reduceMotion { shown = newValue; return }
+        withAnimation(.easeOut(duration: shown == 0 ? 0.9 : 0.7)) { shown = newValue }
+    }
+}
+
+/// Score number that counts up together with the ring arc (only this small text redraws while animating).
+private struct RingScoreText: View, Animatable {
+    var value: Double?
+    let effort: Bool
+    var animatableData: Double {
+        get { value ?? 0 }
+        set { if value != nil { value = newValue } }
+    }
+    var body: some View {
+        Text(effort ? PerformanceFormat.effort(value) : PerformanceFormat.number(value))
     }
 }
 
@@ -421,6 +456,27 @@ struct UnscoredReasonLabel: View {
             return String(localized: "No sleep detected for last night (last strap sync \(time)).")
         }
         return String(localized: "Last night is not synced yet.")
+    }
+}
+#endif
+
+#if os(iOS)
+/// Opaque band behind the status bar that fades into the content below. Static (no scroll tracking),
+/// so it costs nothing per scroll frame.
+struct StatusBarScrim: View {
+    var body: some View {
+        GeometryReader { geo in
+            let inset = geo.safeAreaInsets.top
+            VStack(spacing: 0) {
+                PerformanceDesign.top.frame(height: inset)
+                LinearGradient(colors: [PerformanceDesign.top, PerformanceDesign.top.opacity(0)],
+                               startPoint: .top, endPoint: .bottom).frame(height: 8)
+            }
+            .offset(y: -inset)
+        }
+        .frame(height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 #endif
