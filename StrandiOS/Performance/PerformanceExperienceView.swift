@@ -60,7 +60,6 @@ struct PerformanceExperienceView: View {
     /// Stress chart series, rebuilt only when its inputs change.
     @State private var stressSeries: DayStressSeries?
     /// Last night's 1-minute heart rate (today's home stress curve fills the night from it).
-    @State private var homeNightHR: [HRBucket] = []
     /// Cached so the header does not re-walk the whole day history on every body evaluation.
     @State private var streakCurrent = 0
     @AppStorage(DayCycleMode.storageKey) private var dayCycleModeRaw = DayCycleMode.sleepOnset.rawValue
@@ -164,12 +163,16 @@ struct PerformanceExperienceView: View {
             stressActivityMaskedHours = result?.result.activityMaskedHours ?? 0
             stressLoaded = true
         }
-        .task(id: "stressSeries|\(day)|\(stressTimeline.count)|\(stressTimeline.last?.startTs ?? 0)|\(stressTimeline.last?.level ?? -1)|\(homeNightHR.count)|\(homeNightHR.last?.ts ?? 0)|\(model.snapshot?.night?.session.endTs ?? 0)") {
-            guard day == today else { stressSeries = nil; return }
+        .task(id: "stressSeries|\(day)|\(stressTimeline.count)|\(stressTimeline.last?.startTs ?? 0)|\(stressTimeline.last?.level ?? -1)|\(dayHeartRate.count)|\(dayHeartRate.last?.ts ?? 0)|\(model.snapshot?.night?.session.endTs ?? 0)|\(model.snapshot?.workouts.count ?? 0)") {
+            guard day == today, let snapshot = model.snapshot else { stressSeries = nil; return }
             let dayStart = PerformanceSnapshotModel.localNoon(day).map { Calendar.current.startOfDay(for: $0) } ?? Date()
-            let night = model.snapshot?.night.map { (start: $0.session.effectiveStartTs, end: $0.session.endTs) }
-            stressSeries = DayStressSeries.build(timeline: stressTimeline, night: night, nightHeartRate: homeNightHR,
-                                                 dayStart: dayStart, now: Date())
+            // Single source of truth: the very same spans « Ma journée » draws (sleep, recorded and detected activities).
+            let bands = timelineSpans(snapshot).map { span in
+                DayStressSeries.Span(start: span.start, end: span.end,
+                                     kind: span.kind == .sleep ? .sleep : span.kind == .workout ? .workout : .detected,
+                                     symbol: span.kind == .sleep ? "moon.fill" : span.symbol)
+            }
+            stressSeries = DayStressSeries.build(timeline: stressTimeline, bands: bands, dayStart: dayStart, now: Date())
         }
         .task(id: "streak|\(repo.deviceId)|\(repo.refreshSeq)|\(repo.days.count)|\(today)") {
             let days = repo.days
@@ -188,12 +191,8 @@ struct PerformanceExperienceView: View {
         }
         .task(id: "dayHR|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(context.domain.rawValue)|\(model.snapshot?.night?.session.endTs ?? 0)") {
             let key = "\(repo.deviceId)|\(day)|\(context.domain.rawValue)"
-            if dayHRKey != key { dayHeartRate = []; dayPoints = []; homeNightHR = []; dayHRKey = key }
+            if dayHRKey != key { dayHeartRate = []; dayPoints = []; dayHRKey = key }
             guard context.domain == .today, let noon = PerformanceSnapshotModel.localNoon(day) else { return }
-            if day == today, let night = model.snapshot?.night {
-                let nightBuckets = await repo.hrBuckets(from: night.session.effectiveStartTs, to: night.session.endTs, bucketSeconds: 60)
-                if !Task.isCancelled { homeNightHR = nightBuckets }
-            }
             let start = Calendar.current.startOfDay(for: noon)
             let end = min(Date(), Calendar.current.date(byAdding: .day, value: 1, to: start) ?? Date())
             let buckets = await repo.hrBuckets(from: Int(start.timeIntervalSince1970), to: Int(end.timeIntervalSince1970), bucketSeconds: 300)
@@ -331,8 +330,7 @@ struct PerformanceExperienceView: View {
                         let carried = current == nil && day == today ? snapshot.latestPrior(domain.metricKey) : nil
                         VStack(spacing: NoopMetrics.space2) {
                             DatedPerformanceScoreRing(domain: domain, value: current ?? carried?.value,
-                                                      target: ringTarget(domain, snapshot),
-                                                      pending: carried != nil && intelligence.computing)
+                                                      target: ringTarget(domain, snapshot))
                                 .opacity(carried == nil ? 1 : 0.6)
                             Text(domain.title.uppercased()).font(StrandFont.overline).tracking(PerformanceDesign.labelTracking)
                             if domain == .effort, carried == nil, isLiveEffort(snapshot) {
@@ -785,7 +783,7 @@ struct PerformanceExperienceView: View {
                             Text(PerformanceFormat.number(value, decimals: 1)).font(StrandFont.title2)
                             Text(StressBand(score: value).title).font(StrandFont.footnote)
                         }
-                        .foregroundStyle(StressRamp.color(value))
+                        .foregroundStyle(StressBand(score: value).tint)
                         Text(latest != nil ? String(localized: "Latest hourly estimate") : String(localized: "Daily proxy, 0–3"))
                             .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
                     }
@@ -797,7 +795,7 @@ struct PerformanceExperienceView: View {
                         Text("Low \(low) · Medium \(medium) · High \(high)")
                             .font(StrandFont.footnote).monospacedDigit().foregroundStyle(StrandPalette.textSecondary)
                             .lineLimit(1).minimumScaleFactor(0.7)
-                        Text("NROOP estimate from your heart rate and HRV. Night: heart rate above its calmest level. Bands: sleep and exertion hours, which are not scored as stress.")
+                        Text("NROOP estimate from your heart rate and HRV, for waking hours. Bands: sleep and activities, which are not scored as stress.")
                             .font(StrandFont.overline).foregroundStyle(StrandPalette.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if day != today {

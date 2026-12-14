@@ -9,27 +9,33 @@ struct DayStressChart: View {
     let dayStart: Date
     let now: Date
 
+    private func bandColor(_ kind: DayStressSeries.Span.Kind) -> Color {
+        switch kind {
+        case .sleep: return PerformanceActivityStyle.sleepPill
+        case .workout: return PerformanceActivityStyle.workoutPill
+        case .detected: return PerformanceDesign.recoveryMedium
+        }
+    }
+
     var body: some View {
-        let ramp = LinearGradient(colors: Array(StressRamp.stops.map(\.color).reversed()), startPoint: .top, endPoint: .bottom)
+        // Colours follow the Low / Medium / High thresholds (1 and 2 on the 0–3 axis): blue, green, amber.
+        let ramp = LinearGradient(stops: [
+            .init(color: StressRamp.tense, location: 0.0), .init(color: StressRamp.tense, location: 0.30),
+            .init(color: StressRamp.steady, location: 0.38), .init(color: StressRamp.steady, location: 0.62),
+            .init(color: StressRamp.calm, location: 0.70), .init(color: StressRamp.calm, location: 1.0),
+        ], startPoint: .top, endPoint: .bottom)
         Chart {
-            ForEach(series.sleep) { span in
-                RectangleMark(xStart: .value("Start", span.start), xEnd: .value("End", span.end),
-                              yStart: .value("Low", 0), yEnd: .value("High", 3))
-                    .foregroundStyle(PerformanceActivityStyle.sleepPill.opacity(0.14))
-                PointMark(x: .value("Mid", span.start.addingTimeInterval(span.end.timeIntervalSince(span.start) / 2)), y: .value("Icon", 2.85))
-                    .symbolSize(0)
-                    .annotation(position: .overlay) {
-                        Image(systemName: "moon.fill").font(.system(size: 11)).foregroundStyle(PerformanceActivityStyle.sleepPill)
-                    }
-            }
-            ForEach(series.exertion) { span in
+            ForEach(series.bands) { span in
+                let tint = bandColor(span.kind)
                 RectangleMark(xStart: .value("Start", max(span.start, dayStart)), xEnd: .value("End", min(span.end, now)),
                               yStart: .value("Low", 0), yEnd: .value("High", 3))
-                    .foregroundStyle(PerformanceDesign.recoveryMedium.opacity(0.10))
-                PointMark(x: .value("Mid", span.start.addingTimeInterval(span.end.timeIntervalSince(span.start) / 2)), y: .value("Icon", 2.85))
+                    .foregroundStyle(tint.opacity(span.kind == .detected ? 0.10 : 0.14))
+                PointMark(x: .value("Mid", Date(timeIntervalSince1970: (max(span.start, dayStart).timeIntervalSince1970
+                                                                         + min(span.end, now).timeIntervalSince1970) / 2)),
+                          y: .value("Icon", 2.85))
                     .symbolSize(0)
                     .annotation(position: .overlay) {
-                        Image(systemName: "figure.walk").font(.system(size: 11)).foregroundStyle(PerformanceDesign.recoveryMedium)
+                        Image(systemName: span.symbol).font(.system(size: 11)).foregroundStyle(tint)
                     }
             }
             ForEach(series.points) { point in
@@ -53,6 +59,19 @@ struct DayStressChart: View {
         }
         .frame(height: 110)
         .accessibilityLabel(Text("Stress through the day"))
+    }
+}
+#endif
+
+#if os(iOS)
+extension StressBand {
+    /// Solid colour for the band label: blue (low), green (medium), amber (high), same anchors as the curve.
+    var tint: Color {
+        switch self {
+        case .low: return StressRamp.calm
+        case .medium: return StressRamp.steady
+        case .high: return StressRamp.tense
+        }
     }
 }
 #endif

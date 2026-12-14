@@ -2112,10 +2112,13 @@ final class AppModel: ObservableObject {
     /// nil band → no target → no notification. Android twin: AppViewModel's days-collector call.
     func evaluateStrainTarget() {
         guard let row = repo.today else { return }
+        // The user's own adjustable Effort target for the day wins over the recovery-derived band.
+        let custom = NroopEffortTarget.parse(UserDefaults.standard.string(forKey: NroopEffortTarget.storageKey) ?? "")[row.day]
         StrainTargetNotifier.onDayUpdate(
             day: row.day,
             dayStrain21: row.strain.map { UnitFormatter.effortValue($0, scale: .whoop) },
-            target21: CoupledView.optimalStrainRange(recovery: row.recovery)?.lowerBound,
+            target: custom ?? (CoupledView.optimalStrainRange(recovery: row.recovery)?.lowerBound).map(Double.init),
+            custom: custom != nil,
             enabled: behavior.strainTargetNudge)
     }
 
