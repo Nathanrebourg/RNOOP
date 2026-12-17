@@ -15,9 +15,13 @@ struct PerformanceExperienceView: View {
     /// NOT observed: LiveState publishes heart rate / R-R about once a second, which used to re-run this whole body.
     /// Leaves below observe it; async code here just reads the captured reference.
     @State private var liveBox = LiveStateBox()
-    private var liveHistoryReady: Bool { liveBox.state?.historyReady ?? false }
-    private var liveConnected: Bool { liveBox.state?.connected ?? false }
-    private var liveBackfilling: Bool { liveBox.state?.backfilling ?? false }
+    // Read without observing. Falls back to the app model when the capture leaf has not appeared yet, so a
+    // pull-to-refresh right after launch still reaches the strap instead of silently doing nothing.
+    private var liveRef: LiveState? { liveBox.state ?? AppModel.shared?.live }
+    private var bleRef: BLEManager? { liveBox.ble ?? AppModel.shared?.ble }
+    private var liveHistoryReady: Bool { liveRef?.historyReady ?? false }
+    private var liveConnected: Bool { liveRef?.connected ?? false }
+    private var liveBackfilling: Bool { liveRef?.backfilling ?? false }
     @EnvironmentObject private var router: NavRouter
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -127,7 +131,7 @@ struct PerformanceExperienceView: View {
         .toolbar(.hidden, for: .navigationBar)
         // Like the classic Today pull-to-sync: a pull asks the strap for its stored history, not just a UI reload.
         .refreshable {
-            if liveHistoryReady { liveBox.ble?.syncNow() }
+            if liveHistoryReady { bleRef?.syncNow() }
             await repo.refresh()
         }
         .task(id: loadID) {
@@ -432,7 +436,7 @@ struct PerformanceExperienceView: View {
         let syncNote: String
         if liveConnected && liveHistoryReady {
             recalcPhase = String(localized: "Syncing last night from the strap…")
-            liveBox.ble?.syncNow()
+            bleRef?.syncNow()
             var elapsed = 0
             while !liveBackfilling && elapsed < 6 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000); elapsed += 1
