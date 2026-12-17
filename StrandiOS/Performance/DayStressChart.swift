@@ -3,11 +3,12 @@ import SwiftUI
 import Charts
 import StrandDesign
 
-/// Home stress curve: real clock axis, a sleep band (moon) and exertion bands instead of silent holes.
-struct DayStressChart: View {
+/// Home stress curve: real clock axis, one sleep band (moon), line coloured by Low / Medium / High.
+/// Equatable so unrelated dashboard updates skip re-laying out the chart.
+struct DayStressChart: View, Equatable {
     let series: DayStressSeries
-    let dayStart: Date
-    let now: Date
+    private var dayStart: Date { series.dayStart }
+    private var now: Date { series.now }
 
     private func bandColor(_ kind: DayStressSeries.Span.Kind) -> Color {
         switch kind {
@@ -18,12 +19,6 @@ struct DayStressChart: View {
     }
 
     var body: some View {
-        // Colours follow the Low / Medium / High thresholds (1 and 2 on the 0–3 axis): blue, green, amber.
-        let ramp = LinearGradient(stops: [
-            .init(color: StressRamp.tense, location: 0.0), .init(color: StressRamp.tense, location: 0.30),
-            .init(color: StressRamp.steady, location: 0.38), .init(color: StressRamp.steady, location: 0.62),
-            .init(color: StressRamp.calm, location: 0.70), .init(color: StressRamp.calm, location: 1.0),
-        ], startPoint: .top, endPoint: .bottom)
         Chart {
             ForEach(series.bands) { span in
                 let tint = bandColor(span.kind)
@@ -40,12 +35,15 @@ struct DayStressChart: View {
             }
             ForEach(series.points) { point in
                 AreaMark(x: .value("Time", point.date), y: .value("Stress", point.level), series: .value("Segment", point.segment))
-                    .foregroundStyle(StressRamp.calm.opacity(0.12))
-                    .interpolationMethod(.monotone)
-                LineMark(x: .value("Time", point.date), y: .value("Stress", point.level), series: .value("Segment", point.segment))
-                    .foregroundStyle(ramp)
+                    .foregroundStyle(StressRamp.calm.opacity(0.10))
+                    .interpolationMethod(.linear)
+            }
+            // One solid colour per Low / Medium / High run: what you see is what the totals count.
+            ForEach(series.runs) { point in
+                LineMark(x: .value("Time", point.date), y: .value("Stress", point.level), series: .value("Run", point.run))
+                    .foregroundStyle(point.band.tint)
                     .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
-                    .interpolationMethod(.monotone)
+                    .interpolationMethod(.linear)
             }
         }
         .chartXScale(domain: dayStart...max(now, dayStart.addingTimeInterval(3_600)))

@@ -183,18 +183,28 @@ public enum DaytimeStress {
         /// separate "you were moving" from "no reading" and keeps active hours out of the calm
         /// reference and the coverage totals. See the motion-gate constants above.
         public let maskedForActivity: Bool
+        /// ADDITIVE, display-only: the same 0–3 score computed from this window's real HR/HRV even when
+        /// the motion gate masked it (nil only without HR). `level` and every count stay untouched; a
+        /// UI that wants a continuous curve through movement can read this. Excluded from `==`.
+        public let unmaskedLevel: Double?
 
         /// True when the hour was scored (had enough HR to place on the curve).
         public var hasData: Bool { level != nil }
 
         public init(hour: Int, startTs: Int, level: Double?, meanHR: Double?, rmssd: Double?,
-                    maskedForActivity: Bool = false) {
+                    maskedForActivity: Bool = false, unmaskedLevel: Double? = nil) {
             self.hour = hour
             self.startTs = startTs
             self.level = level
             self.meanHR = meanHR
             self.rmssd = rmssd
             self.maskedForActivity = maskedForActivity
+            self.unmaskedLevel = unmaskedLevel ?? level
+        }
+
+        public static func == (lhs: HourPoint, rhs: HourPoint) -> Bool {
+            lhs.hour == rhs.hour && lhs.startTs == rhs.startTs && lhs.level == rhs.level
+                && lhs.meanHR == rhs.meanHR && lhs.rmssd == rhs.rmssd && lhs.maskedForActivity == rhs.maskedForActivity
         }
     }
 
@@ -556,13 +566,14 @@ public enum DaytimeStress {
             let masked = a.meanHR != nil && (ambulatory(a.bucket) || shadow)
             // Score only when at least one signal is present AND HR cleared the count gate AND the
             // hour was not motion-masked (HR is the always-available anchor; RMSSD enriches it).
-            let level: Double? = (a.meanHR != nil && !masked)
+            let raw: Double? = a.meanHR != nil
                 ? squash(rawScore(hr: a.meanHR, meanHR: refHR, sdHR: sdHR,
                                   rmssd: a.rmssd, meanRMSSD: refRMSSD, sdRMSSD: sdRMSSD))
                 : nil
+            let level: Double? = masked ? nil : raw
             points.append(HourPoint(hour: hourOfDay, startTs: wallStart,
                                     level: level, meanHR: a.meanHR, rmssd: a.rmssd,
-                                    maskedForActivity: masked))
+                                    maskedForActivity: masked, unmaskedLevel: raw))
             }
             return points
         }

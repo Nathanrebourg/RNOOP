@@ -370,6 +370,8 @@ struct PerformanceLegacyContextReset: ViewModifier {
 /// re-run on every heart-rate or R-R packet (about once a second).
 final class LiveStateBox {
     var state: LiveState?
+    /// Also held without observing: the dashboard only calls actions on it (sync), never reads its state.
+    var ble: BLEManager?
 }
 
 /// Zero-size leaf that captures the environment's LiveState into a `LiveStateBox`. It re-renders on live
@@ -377,10 +379,11 @@ final class LiveStateBox {
 struct LiveStateCapture: View {
     let box: LiveStateBox
     @EnvironmentObject private var live: LiveState
+    @EnvironmentObject private var ble: BLEManager
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
-            .onAppear { box.state = live }
-            .task(id: ObjectIdentifier(live)) { box.state = live }
+            .onAppear { box.state = live; box.ble = ble }
+            .task(id: ObjectIdentifier(live)) { box.state = live; box.ble = ble }
     }
 }
 
