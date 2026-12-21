@@ -112,10 +112,10 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .custom:        return CustomClient()
         case .appleOnDevice: return AppleOnDeviceClient()
         }
+    }
 
     var isOnDevice: Bool { self == .appleOnDevice }
     var hasModelList: Bool { self != .appleOnDevice }
-    }
 
     // MARK: - Custom (OpenAI-compatible) base URL
 

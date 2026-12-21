@@ -431,7 +431,7 @@ struct CoachView: View {
 
     private var connectedHeader: some View {
         HStack(spacing: 10) {
-            StatePill(coach.model.isEmpty ? coach.provider.displayName : "\(coach.provider.displayName) · \(coach.model)", tone: .accent, showsDot: true)
+            StatePill(LocalizedStringKey(coach.model.isEmpty ? coach.provider.displayName : "\(coach.provider.displayName) · \(coach.model)"), tone: .accent, showsDot: true)
             Spacer()
             if coach.sending {
                 StatePill("Thinking", tone: .accent, pulsing: true)
