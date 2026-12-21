@@ -370,20 +370,66 @@ struct PerformanceLegacyContextReset: ViewModifier {
 /// re-run on every heart-rate or R-R packet (about once a second).
 final class LiveStateBox {
     var state: LiveState?
-    /// Also held without observing: the dashboard only calls actions on it (sync), never reads its state.
+    /// Held without observing: the dashboard only calls actions on these, never renders their fast-changing state.
     var ble: BLEManager?
+    var router: NavRouter?
+    var intelligence: IntelligenceEngine?
+    var pendingPerformanceContext: PerformanceContext?
+
+    @MainActor
+    func syncPerformanceContext(_ context: PerformanceContext) {
+        pendingPerformanceContext = context
+        if let router, router.performanceContext != context {
+            router.performanceContext = context
+        }
+    }
 }
 
-/// Zero-size leaf that captures the environment's LiveState into a `LiveStateBox`. It re-renders on live
-/// ticks, but it draws nothing, so the dashboard does not.
+/// Zero-size leaf that captures fast-changing environment objects into a `LiveStateBox`. It re-renders
+/// on their ticks, but draws nothing, so the giant Home scroll view does not.
 struct LiveStateCapture: View {
     let box: LiveStateBox
     @EnvironmentObject private var live: LiveState
     @EnvironmentObject private var ble: BLEManager
+    @EnvironmentObject private var router: NavRouter
+    @EnvironmentObject private var intelligence: IntelligenceEngine
+    private func capture() {
+        box.state = live
+        box.ble = ble
+        box.router = router
+        box.intelligence = intelligence
+        if let pending = box.pendingPerformanceContext, router.performanceContext != pending {
+            router.performanceContext = pending
+        }
+    }
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
-            .onAppear { box.state = live; box.ble = ble }
-            .task(id: ObjectIdentifier(live)) { box.state = live; box.ble = ble }
+            .onAppear { capture() }
+            .task(id: ObjectIdentifier(live)) { capture() }
+    }
+}
+
+/// Leaf view for the unscored-today recalculate status: only this small block observes `IntelligenceEngine`,
+/// so background `analyzeRecent` bursts after sync do not re-render the whole Home scroll view.
+struct RecalcStatusLeaf: View {
+    let recalcPhase: String?
+    let recalcResult: String?
+    let onRecalculate: () -> Void
+    @EnvironmentObject private var intelligence: IntelligenceEngine
+    var body: some View {
+        if let note = intelligence.note, !note.isEmpty {
+            Text(note).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let result = recalcResult {
+            Text(result).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Button(action: onRecalculate) {
+            Label(recalcPhase ?? (intelligence.computing ? String(localized: "Calculating today's scores…") : String(localized: "Recalculate today")),
+                  systemImage: "arrow.clockwise").font(StrandFont.subhead)
+        }
+        .disabled(recalcPhase != nil || intelligence.computing)
     }
 }
 

@@ -173,7 +173,8 @@ final class PerformanceSnapshotCache: ObservableObject {
 final class PerformanceSnapshotModel: ObservableObject {
     enum Scope { case full, trend }
     @Published private(set) var snapshot: PerformanceSnapshot?
-    @Published private(set) var loading = false
+    /// Not @Published: no view reads `loading`, and toggling it used to invalidate the whole Home scroll view twice per reload.
+    private(set) var loading = false
     private var generation = 0
     private var loadedDevice: String?
     private var loadedPreferences: [String]?

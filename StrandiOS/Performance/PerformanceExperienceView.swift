@@ -10,7 +10,6 @@ struct PerformanceExperienceView: View {
     let initialContext: PerformanceContext
     var isRoot = false
     @EnvironmentObject private var repo: Repository
-    @EnvironmentObject private var intelligence: IntelligenceEngine
     @EnvironmentObject private var profile: ProfileStore
     /// NOT observed: LiveState publishes heart rate / R-R about once a second, which used to re-run this whole body.
     /// Leaves below observe it; async code here just reads the captured reference.
@@ -19,10 +18,11 @@ struct PerformanceExperienceView: View {
     // pull-to-refresh right after launch still reaches the strap instead of silently doing nothing.
     private var liveRef: LiveState? { liveBox.state ?? AppModel.shared?.live }
     private var bleRef: BLEManager? { liveBox.ble ?? AppModel.shared?.ble }
+    private var intelligenceRef: IntelligenceEngine? { liveBox.intelligence ?? AppModel.shared?.intelligence }
+    private var routerRef: NavRouter? { liveBox.router }
     private var liveHistoryReady: Bool { liveRef?.historyReady ?? false }
     private var liveConnected: Bool { liveRef?.connected ?? false }
     private var liveBackfilling: Bool { liveRef?.backfilling ?? false }
-    @EnvironmentObject private var router: NavRouter
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var model = PerformanceSnapshotModel()
@@ -137,10 +137,10 @@ struct PerformanceExperienceView: View {
             await repo.refresh()
         }
         .task(id: loadID) {
-            if router.performanceContext != context { router.performanceContext = context }
+            liveBox.syncPerformanceContext(context)
             await model.load(repo: repo, context: context)
         }
-        .onAppear { if router.performanceContext != context { router.performanceContext = context } }
+        .onAppear { liveBox.syncPerformanceContext(context) }
         .onReceive(repo.performanceSnapshotCache.$revision) { dataRevision = $0 }
         .sheet(isPresented: $showCalendar) { calendar }
         .sheet(isPresented: $showSettings) { NavigationStack { SettingsView() } }
@@ -148,7 +148,7 @@ struct PerformanceExperienceView: View {
             ManualWorkoutSheet(editing: nil) { row, replacing in
                 Task {
                     await repo.saveManualWorkout(row, replacing: replacing)
-                    await intelligence.analyzeRecent()
+                    await intelligenceRef?.analyzeRecent()
                     await repo.refresh()
                 }
             }
@@ -262,7 +262,7 @@ struct PerformanceExperienceView: View {
                 Button { shiftDay(1) } label: { Image(systemName: "chevron.right").frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter) }.disabled(day >= today).accessibilityLabel("Next day")
             }.background(StrandPalette.textPrimary.opacity(0.035), in: Capsule())
             Spacer(minLength: 0)
-            Button { router.openDevices() } label: {
+            Button { routerRef?.openDevices() } label: {
                 StrapBatteryLeaf(box: liveBox)
                     .frame(minWidth: PerformanceDesign.controlDiameter, minHeight: PerformanceDesign.controlDiameter)
             }.accessibilityLabel("Manage devices")
@@ -283,7 +283,7 @@ struct PerformanceExperienceView: View {
                 if context.domain != .today { Text(context.domain.title.uppercased()).font(StrandFont.overline).tracking(PerformanceDesign.labelTracking) }
                 else { Text(day == today ? String(localized: "Today") : String(localized: "Selected day")).font(StrandFont.subhead) }
                 Spacer(minLength: NoopMetrics.space1)
-                Button { router.openDevices() } label: {
+                Button { routerRef?.openDevices() } label: {
                     Image(systemName: "applewatch").font(StrandFont.headline)
                         .frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter)
                 }.accessibilityLabel("Manage devices")
@@ -369,7 +369,7 @@ struct PerformanceExperienceView: View {
             dayTimeline(snapshot)
             ageSummary(snapshot)
             homeMeasurements(snapshot)
-            HStack { Text(String(localized: "My Day")).font(StrandFont.title2); Spacer(); Button { router.requestQuickActions() } label: { Image(systemName: "plus").frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter) }.accessibilityLabel("Quick actions") }
+            HStack { Text(String(localized: "My Day")).font(StrandFont.title2); Spacer(); Button { routerRef?.requestQuickActions() } label: { Image(systemName: "plus").frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter) }.accessibilityLabel("Quick actions") }
             PerformancePanel {
                 VStack(alignment: .leading, spacing: NoopMetrics.space2) {
                     Label("Your Daily Outlook", systemImage: "sun.max").font(StrandFont.headline)
@@ -401,21 +401,9 @@ struct PerformanceExperienceView: View {
         return PerformancePanel {
             VStack(alignment: .leading, spacing: NoopMetrics.space2) {
                 UnscoredReasonLabel(nightDetected: nightDetected)
-                if let note = intelligence.note, !note.isEmpty {
-                    Text(note).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let result = recalcResult {
-                    Text(result).font(StrandFont.caption).foregroundStyle(StrandPalette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Button {
+                RecalcStatusLeaf(recalcPhase: recalcPhase, recalcResult: recalcResult) {
                     Task { await recalculateToday() }
-                } label: {
-                    Label(recalcPhase ?? (intelligence.computing ? String(localized: "Calculating today's scores…") : String(localized: "Recalculate today")),
-                          systemImage: "arrow.clockwise").font(StrandFont.subhead)
                 }
-                .disabled(recalcPhase != nil || intelligence.computing)
             }
         }
     }
@@ -424,11 +412,11 @@ struct PerformanceExperienceView: View {
     private func waitWhileComputing(seconds: Int) async -> Bool {
         var waited = 0
         try? await Task.sleep(nanoseconds: 1_000_000_000)
-        while intelligence.computing && waited < seconds {
+        while (intelligenceRef?.computing ?? false) && waited < seconds {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             waited += 1
         }
-        return intelligence.computing
+        return intelligenceRef?.computing ?? false
     }
 
     /// "Recalculer aujourd'hui": waits for the strap sync to finish (90 s at most), then forces the scoring
@@ -462,7 +450,7 @@ struct PerformanceExperienceView: View {
         // 2. Scoring pass: let a running one finish, force ours, then let any queued follow-up finish.
         recalcPhase = String(localized: "Calculating today's scores…")
         _ = await waitWhileComputing(seconds: 60)
-        await intelligence.analyzeRecent(triggerLabel: "today-recalculate")
+        await intelligenceRef?.analyzeRecent(triggerLabel: "today-recalculate")
         _ = await waitWhileComputing(seconds: 60)
         await repo.refresh()
         await model.load(repo: repo, context: context)
@@ -597,7 +585,7 @@ struct PerformanceExperienceView: View {
                             .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
                     }
                 }
-                Button { router.openAlarms() } label: {
+                Button { routerRef?.openAlarms() } label: {
                     Label("Set or edit alarm", systemImage: "alarm")
                 }.font(StrandFont.subhead)
             }
@@ -1172,7 +1160,7 @@ struct PerformanceExperienceView: View {
                                     await repo.editSleepTimes(detectedStartTs: target.startTs, oldEndTs: target.endTs,
                                                               storedStagesJSON: target.stagesJSON, newStartTs: start, newEndTs: end)
                                     let age = max(0, Int(Date().timeIntervalSince1970) - min(end, target.endTs)) / 86_400
-                                    await intelligence.analyzeRecent(maxDays: max(21, age + 2))
+                                    await intelligenceRef?.analyzeRecent(maxDays: max(21, age + 2))
                                     await repo.refresh()
                                 })
             }
