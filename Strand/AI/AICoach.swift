@@ -1201,20 +1201,21 @@ final class AICoachEngine: ObservableObject {
     private var droppedSummaryKey: [String] = []
 
     private func windowedMessages() -> [ChatMessage] {
-        guard messages.count > Self.maxHistoryMessages + 1,
-              let firstUser = messages.firstIndex(where: { $0.role == .user }) else { return messages }
-        let recentStart = messages.count - Self.maxHistoryMessages
+        let snapshot = messages
+        guard snapshot.count > Self.maxHistoryMessages + 1,
+              let firstUser = snapshot.firstIndex(where: { $0.role == .user }) else { return snapshot }
+        let recentStart = snapshot.count - Self.maxHistoryMessages
         // If the first user turn already falls inside the recent window, that window covers it.
-        if firstUser >= recentStart { return Array(messages.suffix(Self.maxHistoryMessages)) }
+        if firstUser >= recentStart { return Array(snapshot.suffix(Self.maxHistoryMessages)) }
         // K13: inject the summary of the dropped middle by prepending it to the first user turn,
         // so the model sees continuity instead of a gap. We don't use a separate system message
         // because the Role enum only has .user/.assistant (providers map those to API roles).
-        var windowed = [messages[firstUser]]
+        var windowed = [snapshot[firstUser]]
         if let summary = droppedSummary {
             let first = windowed[0]
             windowed[0] = ChatMessage(id: first.id, role: first.role, text: "\(summary)\n\n---\n\n\(first.text)")
         }
-        windowed.append(contentsOf: messages[recentStart...])
+        windowed.append(contentsOf: snapshot[recentStart...])
         return windowed
     }
 

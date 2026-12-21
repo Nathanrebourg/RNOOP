@@ -770,8 +770,9 @@ struct PerformanceExperienceView: View {
     }
 
     private func stressMonitor(_ snapshot: PerformanceSnapshot) -> some View {
-        let hours = day == today ? stressTimeline : []
-        let series = day == today ? stressSeries : nil
+        let matchesStressKey = stressKey == "\(repo.deviceId)|\(day)"
+        let hours = (day == today && matchesStressKey) ? stressTimeline : []
+        let series = (day == today && matchesStressKey) ? stressSeries : nil
         // Header = the last point actually drawn, so its value, label and colour match the curve.
         let latest = series?.points.last?.level ?? hours.last(where: \.hasData)?.level
         let value = latest ?? snapshot.stress
@@ -795,7 +796,7 @@ struct PerformanceExperienceView: View {
                         let high = PerformanceFormat.duration(Double(series.highMinutes))
                         Text("Low \(low) · Medium \(medium) · High \(high)")
                             .font(StrandFont.footnote).monospacedDigit().foregroundStyle(StrandPalette.textSecondary)
-                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .lineLimit(2).minimumScaleFactor(0.8).fixedSize(horizontal: false, vertical: true)
                         Text("NROOP estimate from your heart rate and HRV. The band is your sleep, excluded from the Low / Medium / High totals.")
                             .font(StrandFont.overline).foregroundStyle(StrandPalette.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1322,7 +1323,7 @@ struct PerformanceExperienceView: View {
     }
 
     @ViewBuilder private func dayTimeline(_ snapshot: PerformanceSnapshot) -> some View {
-        let points = dayPoints
+        let points = dayHRKey == "\(repo.deviceId)|\(day)|\(context.domain.rawValue)" ? dayPoints : []
         if points.count >= 6, let first = points.first?.date, let lastDate = points.last?.date {
             let spans = daySpans.filter { $0.end > first && $0.start < lastDate }
             let top = (points.map(\.bpm).max() ?? 150) + 18

@@ -58,7 +58,7 @@ struct DayStressSeries: Equatable {
 
         var raw: [(ts: Double, level: Double, sleep: Bool)] = []
         for p in timeline.sorted(by: { $0.startTs < $1.startTs }) {
-            guard let level = p.level ?? p.unmaskedLevel else { continue }
+            guard let level = p.level ?? p.unmaskedLevel, level.isFinite else { continue }
             let centre = Double(p.startTs) + 1_800
             guard centre >= from, centre <= to else { continue }
             raw.append((centre, level, inSleep(centre)))

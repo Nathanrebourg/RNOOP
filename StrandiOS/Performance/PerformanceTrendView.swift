@@ -155,11 +155,12 @@ struct PerformanceTrendView: View {
         }
         if readings.isEmpty {
             PerformancePanel { Text("No measurements in this period.").font(StrandFont.body) }
-        } else {
+        } else if let domainStart = PerformanceSnapshotModel.localNoon(context.lowerBound),
+                  let domainEnd = PerformanceSnapshotModel.localNoon(context.day),
+                  domainStart <= domainEnd {
             Chart {
-                if let range, let lower = PerformanceSnapshotModel.localNoon(context.lowerBound),
-                   let upper = PerformanceSnapshotModel.localNoon(context.day) {
-                    RectangleMark(xStart: .value("Start", lower), xEnd: .value("End", upper),
+                if let range {
+                    RectangleMark(xStart: .value("Start", domainStart), xEnd: .value("End", domainEnd),
                                   yStart: .value("Typical low", chartValue(range.lowerBound)),
                                   yEnd: .value("Typical high", chartValue(range.upperBound)))
                         .foregroundStyle(StrandPalette.textPrimary.opacity(0.08))
@@ -186,7 +187,7 @@ struct PerformanceTrendView: View {
                     RuleMark(x: .value("Selected day", selected.date)).foregroundStyle(StrandPalette.textSecondary.opacity(0.5))
                 }
             }
-            .chartXScale(domain: PerformanceSnapshotModel.localNoon(context.lowerBound)!...PerformanceSnapshotModel.localNoon(context.day)!)
+            .chartXScale(domain: domainStart...domainEnd)
             .chartXSelection(value: $selectedDate)
             .chartYAxis { AxisMarks(position: .leading) }
             .frame(height: PerformanceDesign.chartHeight)

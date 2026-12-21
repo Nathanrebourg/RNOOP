@@ -21,17 +21,21 @@ struct DayStressChart: View, Equatable {
     var body: some View {
         Chart {
             ForEach(series.bands) { span in
-                let tint = bandColor(span.kind)
-                RectangleMark(xStart: .value("Start", max(span.start, dayStart)), xEnd: .value("End", min(span.end, now)),
-                              yStart: .value("Low", 0), yEnd: .value("High", 3))
-                    .foregroundStyle(tint.opacity(span.kind == .detected ? 0.10 : 0.14))
-                PointMark(x: .value("Mid", Date(timeIntervalSince1970: (max(span.start, dayStart).timeIntervalSince1970
-                                                                         + min(span.end, now).timeIntervalSince1970) / 2)),
-                          y: .value("Icon", 2.85))
-                    .symbolSize(0)
-                    .annotation(position: .overlay) {
-                        Image(systemName: span.symbol).font(.system(size: 11)).foregroundStyle(tint)
-                    }
+                let bandStart = max(span.start, dayStart)
+                let bandEnd = min(span.end, now)
+                if bandEnd > bandStart {
+                    let tint = bandColor(span.kind)
+                    RectangleMark(xStart: .value("Start", bandStart), xEnd: .value("End", bandEnd),
+                                  yStart: .value("Low", 0), yEnd: .value("High", 3))
+                        .foregroundStyle(tint.opacity(span.kind == .detected ? 0.10 : 0.14))
+                    PointMark(x: .value("Mid", Date(timeIntervalSince1970: (bandStart.timeIntervalSince1970
+                                                                             + bandEnd.timeIntervalSince1970) / 2)),
+                              y: .value("Icon", 2.85))
+                        .symbolSize(0)
+                        .annotation(position: .overlay) {
+                            Image(systemName: span.symbol).font(.system(size: 11)).foregroundStyle(tint)
+                        }
+                }
             }
             ForEach(series.points) { point in
                 AreaMark(x: .value("Time", point.date), y: .value("Stress", point.level), series: .value("Segment", point.segment))
