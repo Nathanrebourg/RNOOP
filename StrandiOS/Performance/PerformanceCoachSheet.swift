@@ -26,6 +26,8 @@ final class PerformanceCoachSessions: ObservableObject {
     }
 
     static func copySettings(from settings: AICoachEngine, to engine: AICoachEngine) {
+        settings.refreshOnDeviceAvailability()
+        engine.onDeviceStatus = settings.onDeviceStatus
         engine.provider = settings.provider
         engine.model = settings.model
         engine.customBaseURL = settings.customBaseURL
@@ -217,7 +219,9 @@ struct PerformanceCoachSheet: View {
             .padding(NoopMetrics.space3)
             .background(PerformanceDesign.coach.opacity(0.08), in: RoundedRectangle(cornerRadius: PerformanceDesign.panelRadius))
             Text(settings.dataConsent
-                 ? String(localized: "Only a dated text summary is shared with your configured provider.")
+                 ? (engine.provider.isOnDevice
+                    ? String(localized: "Runs directly on your iPhone. Nothing leaves your device.")
+                    : String(localized: "Only a dated text summary is shared with your configured provider."))
                  : String(localized: "Measurement sharing is off."))
                 .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary).multilineTextAlignment(.center)
         }.padding(NoopMetrics.space4)
