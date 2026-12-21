@@ -246,18 +246,22 @@ struct PerformanceActivityCard: View {
 /// WHOOP-style strap battery read-out: "60%" next to a small rounded strap glyph filled to the level.
 struct StrapBatteryGlyph: View {
     let percent: Double?
+    private var validPercent: Double? {
+        guard let percent, percent.isFinite else { return nil }
+        return min(max(percent, 0), 100)
+    }
     var body: some View {
         HStack(spacing: 5) {
-            Text(percent.map { "\(Int($0.rounded()))%" } ?? "—")
+            Text(validPercent.map { "\(Int($0.rounded()))%" } ?? "—")
                 .font(.system(size: 12, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(StrandPalette.textSecondary)
             ZStack(alignment: .bottom) {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(StrandPalette.textPrimary.opacity(0.85), lineWidth: 1.5)
-                if let percent {
-                    let level = min(max(percent / 100, 0.08), 1)
+                if let validPercent {
+                    let level = min(max(validPercent / 100, 0.08), 1)
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(percent <= 20 ? PerformanceDesign.recoveryLow : PerformanceDesign.recoveryHigh)
+                        .fill(validPercent <= 20 ? PerformanceDesign.recoveryLow : PerformanceDesign.recoveryHigh)
                         .frame(width: 8, height: 15 * level)
                         .padding(.bottom, 3.5)
                 }
@@ -270,7 +274,7 @@ struct StrapBatteryGlyph: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(percent.map { String(localized: "Strap battery \(Int($0.rounded())) percent") } ?? String(localized: "Strap battery unavailable"))
+        .accessibilityLabel(validPercent.map { String(localized: "Strap battery \(Int($0.rounded())) percent") } ?? String(localized: "Strap battery unavailable"))
     }
 }
 
@@ -280,11 +284,12 @@ struct PerformanceMiniSparkline: View {
     let values: [Double]
     var body: some View {
         Canvas { context, size in
-            guard let low = values.min(), let high = values.max(), values.count >= 2 else { return }
+            let finite = values.filter(\.isFinite)
+            guard let low = finite.min(), let high = finite.max(), finite.count >= 2 else { return }
             let span = max(high - low, 0.0001)
             var path = Path()
-            for (index, value) in values.enumerated() {
-                let point = CGPoint(x: size.width * CGFloat(index) / CGFloat(values.count - 1),
+            for (index, value) in finite.enumerated() {
+                let point = CGPoint(x: size.width * CGFloat(index) / CGFloat(finite.count - 1),
                                     y: size.height * (1 - CGFloat((value - low) / span)))
                 if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
