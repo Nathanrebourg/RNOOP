@@ -4,10 +4,10 @@ import StrandAnalytics
 import WhoopStore
 
 /// Stress curve for the home card, on a real clock axis (00:00 → now).
-/// Only waking-hour estimates (HR + HRV) are drawn, continuously: hours the engine masks because you
-/// were moving use the same score computed from their real HR/HRV (`unmaskedLevel`), so movement never
-/// deletes hours. Sleep is the only band; its hours are not drawn nor counted in Low / Medium / High.
-/// The line is split into runs coloured by band, so the colours and the totals describe the same points.
+/// Real HR/HRV stress estimates are drawn continuously across the whole day, including through the
+/// sleep band. Hours the engine masks because you were moving use `unmaskedLevel`. Sleep is shown as
+/// a band behind the curve and is excluded from the Low / Medium / High totals.
+/// The line is split into runs coloured by band, so the colours match the Low / Medium / High thresholds.
 struct DayStressSeries: Equatable {
     struct Point: Identifiable, Equatable {
         let date: Date
@@ -53,16 +53,15 @@ struct DayStressSeries: Equatable {
         let from = dayStart.timeIntervalSince1970
         let to = now.timeIntervalSince1970
         let step = DaytimeStress.timelineStepSeconds
-        let ranges = bands.map { ($0.start.timeIntervalSince1970, $0.end.timeIntervalSince1970) }
-        func inBand(_ t: Double) -> Bool { ranges.contains { t >= $0.0 && t <= $0.1 } }
-        func bandBetween(_ a: Double, _ b: Double) -> Bool { ranges.contains { $0.0 < b && $0.1 > a } }
+        let sleepRanges = bands.filter { $0.kind == .sleep }.map { ($0.start.timeIntervalSince1970, $0.end.timeIntervalSince1970) }
+        func inSleep(_ t: Double) -> Bool { sleepRanges.contains { t >= $0.0 && t <= $0.1 } }
 
-        var raw: [(ts: Double, level: Double)] = []
+        var raw: [(ts: Double, level: Double, sleep: Bool)] = []
         for p in timeline.sorted(by: { $0.startTs < $1.startTs }) {
             guard let level = p.level ?? p.unmaskedLevel else { continue }
             let centre = Double(p.startTs) + 1_800
-            guard centre >= from, centre <= to, !inBand(centre) else { continue }
-            raw.append((centre, level))
+            guard centre >= from, centre <= to else { continue }
+            raw.append((centre, level, inSleep(centre)))
         }
 
         var points: [Point] = []
@@ -70,9 +69,11 @@ struct DayStressSeries: Equatable {
         var previous: Double?
         var low = 0, medium = 0, high = 0
         for item in raw {
-            if let previous, item.ts - previous > Double(breakSeconds) || bandBetween(previous, item.ts) { segment += 1 }
+            if let previous, item.ts - previous > Double(breakSeconds) { segment += 1 }
             previous = item.ts
             points.append(Point(date: Date(timeIntervalSince1970: item.ts), level: item.level, segment: segment))
+            // Sleep points are drawn on the curve, but excluded from the waking Low / Medium / High totals.
+            guard !item.sleep else { continue }
             switch StressBand(score: item.level) {
             case .low: low += step / 60
             case .medium: medium += step / 60

@@ -249,12 +249,20 @@ public enum DaytimeStress {
         /// overlapping windows would count the same minute more than once.
         public let timeline: [HourPoint]
 
+        /// ADDITIVE, display-only 24 h sliding read (00:00–24:00): scores night and late-evening
+        /// buckets against the SAME waking-derived references (`refHR`/`sdHR`/`refRMSSD`/`sdRMSSD`)
+        /// without altering any reference, summary, or waking-hour field. Excluded from `==` so every
+        /// existing caller and parity test sees the exact same `Result`.
+        public let fullDayTimeline: [HourPoint]
+
         public init(hours: [HourPoint], sustainedHigh: Bool, sustainedRun: Int,
                     dayMean: Double?, peak: HourPoint?, activityMaskedHours: Int = 0,
                     highStressMinutes: Int = 0, hrOnlyFallback: Bool = false,
-                    timeline: [HourPoint]? = nil) {
+                    timeline: [HourPoint]? = nil, fullDayTimeline: [HourPoint]? = nil) {
+            let resolvedTimeline = timeline ?? hours
             self.hours = hours
-            self.timeline = timeline ?? hours
+            self.timeline = resolvedTimeline
+            self.fullDayTimeline = fullDayTimeline ?? resolvedTimeline
             self.sustainedHigh = sustainedHigh
             self.sustainedRun = sustainedRun
             self.dayMean = dayMean
@@ -262,6 +270,14 @@ public enum DaytimeStress {
             self.activityMaskedHours = activityMaskedHours
             self.highStressMinutes = highStressMinutes
             self.hrOnlyFallback = hrOnlyFallback
+        }
+
+        public static func == (lhs: Result, rhs: Result) -> Bool {
+            lhs.hours == rhs.hours && lhs.sustainedHigh == rhs.sustainedHigh
+                && lhs.sustainedRun == rhs.sustainedRun && lhs.dayMean == rhs.dayMean
+                && lhs.peak == rhs.peak && lhs.activityMaskedHours == rhs.activityMaskedHours
+                && lhs.highStressMinutes == rhs.highStressMinutes
+                && lhs.hrOnlyFallback == rhs.hrOnlyFallback && lhs.timeline == rhs.timeline
         }
 
         /// The scored hours only (level non-nil), in time order.
@@ -544,29 +560,27 @@ public enum DaytimeStress {
         // and the half-step display pass. One copy, so the two can never drift into scoring the same
         // hour differently — which is the whole reason the sliding read reuses the references
         // computed above rather than deriving its own.
-        func scoreGrid(_ gridAggs: [HourAgg], _ activeFrac: [Int: Double]) -> [HourPoint] {
+        func scoreGrid(_ gridAggs: [HourAgg], _ activeFrac: [Int: Double], wakingOnly: Bool = true) -> [HourPoint] {
             func ambulatory(_ bucket: Int) -> Bool {
                 (activeFrac[bucket] ?? 0) >= activityMaskFraction
             }
+            let hasReference = refHR != nil && sdHR > 0.0001
             var points: [HourPoint] = []
             points.reserveCapacity(gridAggs.count)
             for a in gridAggs {
-            guard isWakingHour(a.bucket) else { continue }
+            let waking = isWakingHour(a.bucket)
+            if wakingOnly && !waking { continue }
             let hourOfDay = floorDiv(a.bucket, bucketSeconds) % 24
             // The wall-clock bucket start (undo the local shift applied above).
             let wallStart = a.bucket - tzOffsetSeconds
-            // Motion gate: an AMBULATORY hour — or the post-exercise shadow hour whose HR has not yet
-            // recovered to the calm reference — is EXERTION, so its elevated HR is masked out of the
-            // score instead of read as stress. The shadow is gated on `refHR` so it self-limits to
-            // genuine cardiac recovery (a following hour already back at baseline scores normally).
-            // Only meaningful when the hour actually HAD a reading to withhold — a no-HR hour is plain
-            // `.noData`, not "masked".
-            let shadow = ambulatory(a.bucket - bucketSeconds)
+            // Motion gate applies to waking hours only: night buckets are display-only and never masked.
+            let shadow = waking && ambulatory(a.bucket - bucketSeconds)
                 && a.meanHR != nil && refHR != nil && a.meanHR! > refHR! + postActivityShadowBPM
-            let masked = a.meanHR != nil && (ambulatory(a.bucket) || shadow)
-            // Score only when at least one signal is present AND HR cleared the count gate AND the
-            // hour was not motion-masked (HR is the always-available anchor; RMSSD enriches it).
-            let raw: Double? = a.meanHR != nil
+            let masked = waking && a.meanHR != nil && (ambulatory(a.bucket) || shadow)
+            // Off-waking buckets require a real waking reference (`refHR` + non-zero `sdHR`) so an
+            // early-morning day-relative read never fabricates a flat 1.5 baseline.
+            let canScore = a.meanHR != nil && (waking || hasReference)
+            let raw: Double? = canScore
                 ? squash(rawScore(hr: a.meanHR, meanHR: refHR, sdHR: sdHR,
                                   rmssd: a.rmssd, meanRMSSD: refRMSSD, sdRMSSD: sdRMSSD))
                 : nil
@@ -580,29 +594,33 @@ public enum DaytimeStress {
         let points = scoreGrid(aggs, activeFracByBucket)
         let activityMaskedHours = points.reduce(0) { $0 + ($1.maskedForActivity ? 1 : 0) }
 
-        // 4b) The half-step DISPLAY timeline: the same hour-long window re-read every
-        //     `timelineStepSeconds`, scored against the SAME references, and merged with the
-        //     on-the-hour points. Every hourly point survives untouched; only the straddling
-        //     midpoints are new, so the curve still passes through exactly the values scored above.
-        //     Nothing that counts hours reads this — see `Result.timeline`.
-        let timeline: [HourPoint] = {
-            guard includeTimeline,
-                  timelineStepSeconds > 0, timelineStepSeconds < bucketSeconds else { return points }
-            let midAggs = aggregate(hrBuckets(timelineStepSeconds), rrBuckets(timelineStepSeconds))
-            return (points + scoreGrid(midAggs, activeFractions(timelineStepSeconds)))
-                .sorted { $0.startTs < $1.startTs }
+        // 4b) The half-step DISPLAY timeline (waking hours) and the additive 24 h display timeline
+        //     (`fullDayTimeline`), both sharing the same `midAggs` pass and waking references.
+        let useMidStep = includeTimeline && timelineStepSeconds > 0 && timelineStepSeconds < bucketSeconds
+        let midAggs: [HourAgg] = useMidStep
+            ? aggregate(hrBuckets(timelineStepSeconds), rrBuckets(timelineStepSeconds))
+            : []
+        let midActive: [Int: Double] = useMidStep ? activeFractions(timelineStepSeconds) : [:]
+        let timeline: [HourPoint] = useMidStep
+            ? (points + scoreGrid(midAggs, midActive)).sorted { $0.startTs < $1.startTs }
+            : points
+        let fullDayTimeline: [HourPoint] = {
+            guard includeTimeline else { return timeline }
+            let allHourly = scoreGrid(aggs, activeFracByBucket, wakingOnly: false)
+            return useMidStep
+                ? (allHourly + scoreGrid(midAggs, midActive, wakingOnly: false)).sorted { $0.startTs < $1.startTs }
+                : allHourly
         }()
 
         let scored = points.compactMap { p -> (HourPoint, Double)? in p.level.map { (p, $0) } }
         guard !scored.isEmpty else {
-            // No scorable waking hour — still return the (unscored) timeline so the UI can
-            // show "not enough data" rather than nothing. `hrOnlyFallback` is a MODE property
-            // (whether a personal RMSSD baseline existed to score against), so it's still worth
-            // reporting even though nothing ended up scored.
-            return points.isEmpty ? .empty
+            // No scorable waking hour — still return the timeline / full-day timeline so the UI can
+            // draw real night points (when a personal baseline exists) or show "not enough data".
+            return (points.isEmpty && fullDayTimeline.isEmpty) ? .empty
                 : Result(hours: points, sustainedHigh: false, sustainedRun: 0,
                          dayMean: nil, peak: nil, activityMaskedHours: activityMaskedHours,
-                         highStressMinutes: 0, hrOnlyFallback: hrOnlyFallback, timeline: timeline)
+                         highStressMinutes: 0, hrOnlyFallback: hrOnlyFallback,
+                         timeline: timeline, fullDayTimeline: fullDayTimeline)
         }
 
         // 5) Sustained-high flag: walk back from the latest SCORED hour while each is HIGH.
@@ -624,7 +642,7 @@ public enum DaytimeStress {
         return Result(hours: points, sustainedHigh: sustained, sustainedRun: run,
                       dayMean: dayMean, peak: peak, activityMaskedHours: activityMaskedHours,
                       highStressMinutes: highStressMinutes, hrOnlyFallback: hrOnlyFallback,
-                      timeline: timeline)
+                      timeline: timeline, fullDayTimeline: fullDayTimeline)
     }
 
     // MARK: - Helpers

@@ -1,6 +1,7 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "NROOP estimate from your heart rate and HRV. The band is your sleep, excluded from the Low / Medium / High totals.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "NROOP estimate from your heart rate and HRV. The band is your sleep, excluded from the Low / Medium / High totals."}}, "fr": {"stringUnit": {"state": "translated", "value": "Estimation NROOP à partir de votre FC et de votre VFC. La bande correspond à votre sommeil, exclu des totaux Bas / Moyen / Haut."}}}},
     "Strap clock OK": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Strap clock OK"}}, "fr": {"stringUnit": {"state": "translated", "value": "Horloge du bracelet : OK"}}}},
     "Strap clock not set (1970): charge the strap, then reconnect it": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Strap clock not set (1970): charge the strap, then reconnect it"}}, "fr": {"stringUnit": {"state": "translated", "value": "Horloge du bracelet non réglée (1970) : rechargez le bracelet, puis reconnectez-le"}}}},
     "Strap clock: dated by the history being decoded": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Strap clock: dated by the history being decoded"}}, "fr": {"stringUnit": {"state": "translated", "value": "Horloge du bracelet : datée par l’historique en cours de lecture"}}}},

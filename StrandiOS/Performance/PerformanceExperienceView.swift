@@ -47,6 +47,8 @@ struct PerformanceExperienceView: View {
     @State private var planWorkouts: [WorkoutRow] = []
     @State private var planReady = false
     @State private var stressTimeline: [DaytimeStress.HourPoint] = []
+    /// Display-only 24 h stress points (includes night), used for the Home stress chart.
+    @State private var stressFullDay: [DaytimeStress.HourPoint] = []
     @State private var stressActivityMaskedHours = 0
     @State private var stressLoaded = false
     /// Today's in-progress Effort, scored from the strap HR since the day began (nil below the scorer's minimum).
@@ -160,28 +162,30 @@ struct PerformanceExperienceView: View {
         .sheet(isPresented: $showCoachLauncher) { CoachLauncherSheet() }
         .task(id: "stress|\(repo.deviceId)|\(dataRevision)|\(day)|\(PuffinExperiment.stressPersonalBaselineEnabled)") {
             let key = "\(repo.deviceId)|\(day)"
-            if stressKey != key { stressTimeline = []; stressActivityMaskedHours = 0; stressLoaded = false; stressKey = key }
-            guard day == today else { stressTimeline = []; stressLoaded = false; return }
+            if stressKey != key { stressTimeline = []; stressFullDay = []; stressActivityMaskedHours = 0; stressLoaded = false; stressKey = key }
+            guard day == today else { stressTimeline = []; stressFullDay = []; stressLoaded = false; return }
             let result = await StressDayCurve.today(repo: repo, personalBaseline: PuffinExperiment.stressPersonalBaselineEnabled)
             guard !Task.isCancelled else { return }
             let timeline = result?.result.timeline ?? []
             if stressTimeline != timeline { stressTimeline = timeline }
+            let fullDay = result?.result.fullDayTimeline ?? []
+            if stressFullDay != fullDay { stressFullDay = fullDay }
             let masked = result?.result.activityMaskedHours ?? 0
             if stressActivityMaskedHours != masked { stressActivityMaskedHours = masked }
             if !stressLoaded { stressLoaded = true }
         }
-        .task(id: "spans|\(day)|\(stressTimeline.count)|\(stressTimeline.last?.startTs ?? 0)|\(stressTimeline.last?.level ?? -1)|\(dayHeartRate.count)|\(dayHeartRate.last?.ts ?? 0)|\(model.snapshot?.night?.session.endTs ?? 0)|\(model.snapshot?.workouts.count ?? 0)|\(model.snapshot?.sleepSessions.count ?? 0)") {
+        .task(id: "spans|\(day)|\(stressFullDay.count)|\(stressFullDay.first?.startTs ?? 0)|\(stressFullDay.last?.startTs ?? 0)|\(stressFullDay.last?.level ?? -1)|\(dayHeartRate.count)|\(dayHeartRate.last?.ts ?? 0)|\(model.snapshot?.night?.session.effectiveStartTs ?? 0)|\(model.snapshot?.night?.session.endTs ?? 0)|\(model.snapshot?.workouts.count ?? 0)|\(model.snapshot?.sleepSessions.count ?? 0)") {
             guard let snapshot = model.snapshot, snapshot.context == context else { return }
             let spans = timelineSpans(snapshot)
             if daySpans.map(\.id) != spans.map(\.id) || daySpans.map(\.end) != spans.map(\.end) { daySpans = spans }
             guard day == today else { if stressSeries != nil { stressSeries = nil }; return }
             let dayStart = PerformanceSnapshotModel.localNoon(day).map { Calendar.current.startOfDay(for: $0) } ?? Date()
-            // Only sleep is a band (the same sleep spans « Ma journée » draws). Activities are not drawn on the
-            // stress chart: the curve runs through them with the score of their real HR/HRV.
+            // Only sleep is a band (the same sleep spans « Ma journée » draws). The curve runs through it
+            // with real HR/HRV scores, while sleep hours stay excluded from the Low / Medium / High totals.
             let bands = spans.filter { $0.kind == .sleep }.map { span in
                 DayStressSeries.Span(start: span.start, end: span.end, kind: .sleep, symbol: "moon.fill")
             }
-            let series = DayStressSeries.build(timeline: stressTimeline, bands: bands, dayStart: dayStart, now: Date())
+            let series = DayStressSeries.build(timeline: stressFullDay, bands: bands, dayStart: dayStart, now: Date())
             if stressSeries != series { stressSeries = series }
         }
         .task(id: "streak|\(repo.deviceId)|\(repo.refreshSeq)|\(repo.days.count)|\(today)") {
@@ -804,7 +808,7 @@ struct PerformanceExperienceView: View {
                         Text("Low \(low) · Medium \(medium) · High \(high)")
                             .font(StrandFont.footnote).monospacedDigit().foregroundStyle(StrandPalette.textSecondary)
                             .lineLimit(1).minimumScaleFactor(0.7)
-                        Text("NROOP estimate from your heart rate and HRV, for waking hours. The band is your sleep, which is not counted as stress.")
+                        Text("NROOP estimate from your heart rate and HRV. The band is your sleep, excluded from the Low / Medium / High totals.")
                             .font(StrandFont.overline).foregroundStyle(StrandPalette.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if day != today {
