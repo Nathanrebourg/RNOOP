@@ -528,11 +528,14 @@ final class PerformanceSnapshotModel: ObservableObject {
     }
 
     nonisolated static func localNoon(_ day: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        formatter.calendar = Calendar(identifier: .gregorian)
-        return formatter.date(from: day + " 12:00")
+        guard let c = PerformanceContext.parseDayComponents(day) else { return nil }
+        var comps = DateComponents()
+        comps.year = c.year
+        comps.month = c.month
+        comps.day = c.day
+        comps.hour = 12
+        comps.minute = 0
+        return Calendar(identifier: .gregorian).date(from: comps)
     }
 
     static func workoutLookbackDays(day: String, now: Date) -> Int {

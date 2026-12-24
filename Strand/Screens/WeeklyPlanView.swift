@@ -25,7 +25,7 @@ struct WeeklyPlanView: View {
             let dayKey = WeeklyPlanSource.dayKey(context.date)
             let loadKey = "\(repo.deviceId)|\(repo.refreshSeq)|\(dayKey)|\(TimeZone.current.identifier)"
             let ready = loadedKey == loadKey
-            let rows = WeeklyPlanSource.rows(days: repo.days, workouts: ready ? workouts : [], now: context.date)
+            let rows = WeeklyPlanSource.rows(days: Array(repo.days.suffix(14)), workouts: ready ? workouts : [], now: context.date)
             ScreenScaffold(title: "Weekly plan", subtitle: "Your goals, using only recorded data.") {
                 VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
                     weekHeader(rows)

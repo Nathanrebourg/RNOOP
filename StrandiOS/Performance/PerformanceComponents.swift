@@ -380,6 +380,12 @@ final class LiveStateBox {
     var router: NavRouter?
     var intelligence: IntelligenceEngine?
     var pendingPerformanceContext: PerformanceContext?
+    /// Last completed task IDs & timestamps so returning to the Home tab skips redundant DB/analytics re-runs.
+    var lastStressTask: (id: String, at: Date)?
+    var lastDayHRTask: (id: String, at: Date)?
+    var lastLiveEffortTask: (id: String, at: Date)?
+    var lastPlanKey: String?
+    var lastHydrationKey: String?
 
     @MainActor
     func syncPerformanceContext(_ context: PerformanceContext) {

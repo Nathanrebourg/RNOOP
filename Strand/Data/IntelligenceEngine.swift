@@ -3019,7 +3019,8 @@ final class IntelligenceEngine: ObservableObject {
         // will move the estimate or the fit). A step estimate is `motion * coefficient`, so with the
         // motion half missing the caption that names only the phone half is a lie — it sent a field
         // reporter to enter Apple Health steps by hand expecting calibration to start, which it cannot.
-        profile.stepsHasBankedMotion = !motionByDay.isEmpty
+        let hasBankedMotion = !motionByDay.isEmpty
+        if profile.stepsHasBankedMotion != hasBankedMotion { profile.stepsHasBankedMotion = hasBankedMotion }
         // Build calibration points only for days with BOTH a motion volume and a real phone step count.
         let calPoints = motionByDay.compactMap { (day, motion) -> StepsEstimateEngine.CalibrationPoint? in
             guard let s = refStepsByDay[day] else { return nil }
@@ -3038,10 +3039,10 @@ final class IntelligenceEngine: ObservableObject {
             }
             if !estPts.isEmpty { _ = try? await store.upsertMetricSeries(estPts, deviceId: computedId) }
             // Mirror the fit into ProfileStore so the Settings/Steps screen can show + adjust it.
-            profile.stepsCalibrationCoefficient = cal.coefficient
-            profile.stepsCalibrationSampleDays = cal.sampleDays
-            profile.stepsCalibrationConfidence = cal.confidence
-            profile.stepsCalibrationManual = cal.manual
+            if profile.stepsCalibrationCoefficient != cal.coefficient { profile.stepsCalibrationCoefficient = cal.coefficient }
+            if profile.stepsCalibrationSampleDays != cal.sampleDays { profile.stepsCalibrationSampleDays = cal.sampleDays }
+            if profile.stepsCalibrationConfidence != cal.confidence { profile.stepsCalibrationConfidence = cal.confidence }
+            if profile.stepsCalibrationManual != cal.manual { profile.stepsCalibrationManual = cal.manual }
         } else {
             // Not yet calibrated (too few overlapping phone-counted days, no manual override). Classify the
             // STATE (#589) and persist the PROGRESS so the Today tile/Settings can say how many more days are
@@ -3050,10 +3051,10 @@ final class IntelligenceEngine: ObservableObject {
             // usable-day count so the message can compute "need N more".
             let stepsStatus = StepsEstimateEngine.status(calPoints, manualOverride: profile.stepsManualOverride)
             if case let .needsMoreDays(have, _) = stepsStatus {
-                profile.stepsCalibrationCoefficient = 0
-                profile.stepsCalibrationSampleDays = have
-                profile.stepsCalibrationConfidence = 0
-                profile.stepsCalibrationManual = false
+                if profile.stepsCalibrationCoefficient != 0 { profile.stepsCalibrationCoefficient = 0 }
+                if profile.stepsCalibrationSampleDays != have { profile.stepsCalibrationSampleDays = have }
+                if profile.stepsCalibrationConfidence != 0 { profile.stepsCalibrationConfidence = 0 }
+                if profile.stepsCalibrationManual != false { profile.stepsCalibrationManual = false }
             }
         }
 

@@ -160,10 +160,13 @@ struct PerformanceExperienceView: View {
                 dashboardCardsRaw: $dashboardCardsRaw, hostedCardsRaw: $hostedCardsRaw)
         }
         .sheet(isPresented: $showCoachLauncher) { CoachLauncherSheet() }
-        .task(id: "stress|\(repo.deviceId)|\(dataRevision)|\(day)|\(PuffinExperiment.stressPersonalBaselineEnabled)") {
+        .task(id: "stress|\(repo.deviceId)|\(dataRevision)|\(day)|\(context.domain.rawValue)|\(PuffinExperiment.stressPersonalBaselineEnabled)") {
+            guard context.domain == .today || context.domain == .health else { return }
+            let taskID = "stress|\(repo.deviceId)|\(dataRevision)|\(day)|\(PuffinExperiment.stressPersonalBaselineEnabled)"
             let key = "\(repo.deviceId)|\(day)"
-            if stressKey != key { stressTimeline = []; stressFullDay = []; stressActivityMaskedHours = 0; stressLoaded = false; stressKey = key }
+            if stressKey != key { stressTimeline = []; stressFullDay = []; stressActivityMaskedHours = 0; stressLoaded = false; stressKey = key; liveBox.lastStressTask = nil }
             guard day == today else { stressTimeline = []; stressFullDay = []; stressLoaded = false; return }
+            if let last = liveBox.lastStressTask, last.id == taskID, Date().timeIntervalSince(last.at) < 300, stressLoaded { return }
             let result = await StressDayCurve.today(repo: repo, personalBaseline: PuffinExperiment.stressPersonalBaselineEnabled)
             guard !Task.isCancelled else { return }
             let timeline = result?.result.timeline ?? []
@@ -173,6 +176,7 @@ struct PerformanceExperienceView: View {
             let masked = result?.result.activityMaskedHours ?? 0
             if stressActivityMaskedHours != masked { stressActivityMaskedHours = masked }
             if !stressLoaded { stressLoaded = true }
+            liveBox.lastStressTask = (taskID, Date())
         }
         .task(id: "spans|\(day)|\(stressFullDay.count)|\(stressFullDay.first?.startTs ?? 0)|\(stressFullDay.last?.startTs ?? 0)|\(stressFullDay.last?.level ?? -1)|\(dayHeartRate.count)|\(dayHeartRate.last?.ts ?? 0)|\(model.snapshot?.night?.session.effectiveStartTs ?? 0)|\(model.snapshot?.night?.session.endTs ?? 0)|\(model.snapshot?.workouts.count ?? 0)|\(model.snapshot?.sleepSessions.count ?? 0)") {
             guard let snapshot = model.snapshot, snapshot.context == context else { return }
@@ -195,47 +199,67 @@ struct PerformanceExperienceView: View {
         }
         .task(id: "liveEffort|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(dayCycleModeRaw)") {
             guard day == today, context.domain == .today || context.domain == .effort else { liveEffort = nil; return }
+            let taskID = "liveEffort|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(dayCycleModeRaw)"
+            if let last = liveBox.lastLiveEffortTask, last.id == taskID {
+                let elapsed = Date().timeIntervalSince(last.at)
+                if elapsed < 180 {
+                    try? await Task.sleep(nanoseconds: UInt64((180 - elapsed) * 1_000_000_000))
+                }
+            }
             // Like WHOOP, the Effort ring builds up during the day; re-read every few minutes while visible.
             while !Task.isCancelled {
                 let value = await computeLiveEffort()
                 guard !Task.isCancelled else { return }
                 if liveEffort != value { liveEffort = value }
+                liveBox.lastLiveEffortTask = (taskID, Date())
                 try? await Task.sleep(nanoseconds: 180 * 1_000_000_000)
             }
         }
         .task(id: "dayHR|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(context.domain.rawValue)|\(model.snapshot?.night?.session.endTs ?? 0)") {
             let key = "\(repo.deviceId)|\(day)|\(context.domain.rawValue)"
-            if dayHRKey != key { dayHeartRate = []; dayPoints = []; dayHRKey = key }
+            let taskID = "dayHR|\(repo.deviceId)|\(repo.refreshSeq)|\(day)|\(context.domain.rawValue)|\(model.snapshot?.night?.session.endTs ?? 0)"
+            if dayHRKey != key { dayHeartRate = []; dayPoints = []; dayHRKey = key; liveBox.lastDayHRTask = nil }
             guard context.domain == .today, let noon = PerformanceSnapshotModel.localNoon(day) else { return }
+            if let last = liveBox.lastDayHRTask, last.id == taskID, Date().timeIntervalSince(last.at) < 300, !dayPoints.isEmpty { return }
             let start = Calendar.current.startOfDay(for: noon)
             let end = min(Date(), Calendar.current.date(byAdding: .day, value: 1, to: start) ?? Date())
             let buckets = await repo.hrBuckets(from: Int(start.timeIntervalSince1970), to: Int(end.timeIntervalSince1970), bucketSeconds: 300)
             guard !Task.isCancelled else { return }
             let sorted = buckets.sorted { $0.ts < $1.ts }
+            liveBox.lastDayHRTask = (taskID, Date())
             guard sorted != dayHeartRate else { return }
             dayHeartRate = sorted
             dayPoints = sorted.filter { $0.bpm.isFinite && $0.bpm > 0 }
                 .map { TimelinePoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), bpm: $0.bpm) }
         }
-        .task(id: "\(repo.deviceId)|\(repo.refreshSeq)|\(today)") {
-            planReady = false
+        .task(id: "plan|\(repo.deviceId)|\(repo.refreshSeq)|\(today)|\(context.domain.rawValue)") {
+            guard context.domain == .today else { return }
+            let scopeKey = "\(repo.deviceId)|\(today)"
+            if liveBox.lastPlanKey != scopeKey { planReady = false; liveBox.lastPlanKey = scopeKey }
             let rows = await repo.workoutRows(days: 8)
             guard !Task.isCancelled else { return }
             planWorkouts = rows
-            planReady = true
+            if !planReady { planReady = true }
         }
         .task(id: "hydration|\(repo.deviceId)|\(repo.hydrationSeq)|\(hydrationEnabled)|\(profile.sex)|\(day)|\(dataRevision)|\(dashboardCardsRaw)") {
-            hydrationDisplay = nil
+            let scopeKey = "\(repo.deviceId)|\(day)"
+            if liveBox.lastHydrationKey != scopeKey { hydrationDisplay = nil; liveBox.lastHydrationKey = scopeKey }
             guard context.domain == .today, day == today, hydrationEnabled,
                   DashboardCardPrefs.decodeEnabled(dashboardCardsRaw).contains(.hydration),
-                  let store = await repo.storeHandle() else { return }
+                  let store = await repo.storeHandle() else {
+                if hydrationDisplay != nil { hydrationDisplay = nil }
+                return
+            }
             do {
                 let manual = try await store.metricSeries(deviceId: HydrationStore.sourceId, key: HydrationStore.key, from: day, to: day)
                 let imported = try await store.metricSeries(deviceId: HydrationStore.sourceId, key: HydrationStore.importedKey, from: day, to: day)
                 let total = (manual.first?.value ?? 0) + (imported.first?.value ?? 0)
                 guard !Task.isCancelled, total.isFinite, total >= 0 else { return }
-                hydrationDisplay = HydrationGoal.cardValueString(totalML: total, goalML: repo.hydrationGoalML(profileSex: profile.sex))
-            } catch { hydrationDisplay = nil }
+                let formatted = HydrationGoal.cardValueString(totalML: total, goalML: repo.hydrationGoalML(profileSex: profile.sex))
+                if hydrationDisplay != formatted { hydrationDisplay = formatted }
+            } catch {
+                if hydrationDisplay != nil { hydrationDisplay = nil }
+            }
         }
     }
 
@@ -617,7 +641,7 @@ struct PerformanceExperienceView: View {
 
     private func weeklyPlan(_ snapshot: PerformanceSnapshot) -> some View {
         let goals = WeeklyPlanGoals(sleepMinutes: planSleepMinutes, sleepNights: planSleepNights, workoutDays: planWorkoutDays)
-        let rows = WeeklyPlanSource.rows(days: repo.days, workouts: planReady ? planWorkouts : [], now: Date())
+        let rows = WeeklyPlanSource.rows(days: Array(repo.days.suffix(14)), workouts: planReady ? planWorkouts : [], now: Date())
         let progress = WeeklyPlanEngine.progress(rows: rows, goals: goals)
         let observed = rows.filter { !$0.isFuture }
         let stepDays = planDailySteps > 0 ? observed.filter {
@@ -1268,8 +1292,8 @@ struct PerformanceExperienceView: View {
                                      caption: caption, symbol: "powersleep")
     }
 
-    private struct TimelineSpan: Identifiable {
-        enum Kind { case sleep, workout, detected }
+    private struct TimelineSpan: Identifiable, Equatable {
+        enum Kind: Equatable { case sleep, workout, detected }
         let start: Date
         let end: Date
         let kind: Kind
@@ -1277,10 +1301,60 @@ struct PerformanceExperienceView: View {
         var id: String { "\(kind)-\(start.timeIntervalSince1970)" }
     }
 
-    private struct TimelinePoint: Identifiable {
+    private struct TimelinePoint: Identifiable, Equatable {
         let date: Date
         let bpm: Double
         var id: Date { date }
+    }
+
+    /// Equatable wrapper around the "My day" HR chart so unrelated Home updates don't re-layout up to 288 LineMarks.
+    private struct DayHeartRateChart: View, Equatable {
+        let points: [TimelinePoint]
+        let spans: [TimelineSpan]
+        let first: Date
+        let lastDate: Date
+        let floorY: Double
+        let top: Double
+
+        private func spanColor(_ kind: TimelineSpan.Kind) -> Color {
+            switch kind {
+            case .sleep: return PerformanceActivityStyle.sleepPill
+            case .workout: return PerformanceActivityStyle.workoutPill
+            case .detected: return PerformanceDesign.recoveryMedium
+            }
+        }
+
+        var body: some View {
+            Chart {
+                ForEach(spans) { span in
+                    let bandStart = max(span.start, first)
+                    let bandEnd = min(span.end, lastDate)
+                    if bandEnd > bandStart {
+                        RectangleMark(xStart: .value("Start", bandStart), xEnd: .value("End", bandEnd),
+                                      yStart: .value("Low", floorY), yEnd: .value("High", top))
+                            .foregroundStyle(spanColor(span.kind).opacity(span.kind == .detected ? 0.10 : 0.16))
+                        PointMark(x: .value("Middle", Date(timeIntervalSince1970: (bandStart.timeIntervalSince1970
+                                                                                   + bandEnd.timeIntervalSince1970) / 2)),
+                                  y: .value("Icon", top))
+                            .symbolSize(0)
+                            .annotation(position: .overlay) {
+                                Image(systemName: span.symbol).font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(spanColor(span.kind))
+                            }
+                    }
+                }
+                ForEach(points) { point in
+                    LineMark(x: .value("Time", point.date), y: .value("BPM", point.bpm))
+                        .foregroundStyle(PerformanceDesign.recoveryHigh.opacity(0.85))
+                        .lineStyle(StrokeStyle(lineWidth: 1.4))
+                        .interpolationMethod(.monotone)
+                }
+            }
+            .chartYScale(domain: floorY...(top + 8))
+            .chartXAxis { AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
+                AxisGridLine(); AxisValueLabel(format: .dateTime.hour()) } }
+            .frame(height: PerformanceDesign.compactChartHeight + 20)
+        }
     }
 
     /// Sleep and recorded workouts of the day, plus NROOP-detected bouts: at least 10 minutes (two
@@ -1336,31 +1410,7 @@ struct PerformanceExperienceView: View {
                         Spacer()
                         Text("Heart rate").font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
                     }
-                    Chart {
-                        ForEach(spans) { span in
-                            RectangleMark(xStart: .value("Start", max(span.start, first)), xEnd: .value("End", min(span.end, lastDate)),
-                                          yStart: .value("Low", floorY), yEnd: .value("High", top))
-                                .foregroundStyle(spanColor(span.kind).opacity(span.kind == .detected ? 0.10 : 0.16))
-                            PointMark(x: .value("Middle", Date(timeIntervalSince1970: (max(span.start, first).timeIntervalSince1970
-                                                                                       + min(span.end, lastDate).timeIntervalSince1970) / 2)),
-                                      y: .value("Icon", top))
-                                .symbolSize(0)
-                                .annotation(position: .overlay) {
-                                    Image(systemName: span.symbol).font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(spanColor(span.kind))
-                                }
-                        }
-                        ForEach(points) { point in
-                            LineMark(x: .value("Time", point.date), y: .value("BPM", point.bpm))
-                                .foregroundStyle(PerformanceDesign.recoveryHigh.opacity(0.85))
-                                .lineStyle(StrokeStyle(lineWidth: 1.4))
-                                .interpolationMethod(.monotone)
-                        }
-                    }
-                    .chartYScale(domain: floorY...(top + 8))
-                    .chartXAxis { AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
-                        AxisGridLine(); AxisValueLabel(format: .dateTime.hour()) } }
-                    .frame(height: PerformanceDesign.compactChartHeight + 20)
+                    DayHeartRateChart(points: points, spans: spans, first: first, lastDate: lastDate, floorY: floorY, top: top).equatable()
                     if let night = snapshot.night {
                         // Exact detected times, so the band can be checked against the heart-rate trace.
                         let onset = PerformanceFormat.clock(night.session.effectiveStartTs)
