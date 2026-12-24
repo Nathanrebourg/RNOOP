@@ -405,7 +405,6 @@ struct PerformanceExperienceView: View {
             NavigationLink(value: TabRoute.workouts) { Label("All activities", systemImage: "figure.run").font(StrandFont.subhead) }
             activityList(snapshot, includeSleep: true)
             if day == today {
-                AutoWorkoutCard()
                 tonightSleep(snapshot)
                 JournalReminderCard(showsBehaviorInsights: true)
                 weeklyPlan(snapshot)
@@ -991,40 +990,65 @@ struct PerformanceExperienceView: View {
         let bars = weekPoints(snapshot, key: "hr_zones13_min").map { ZoneBar(date: $0.date, band: low, minutes: $0.value) }
             + weekPoints(snapshot, key: "hr_zones45_min").map { ZoneBar(date: $0.date, band: high, minutes: $0.value) }
         if !bars.isEmpty {
-            PerformancePanel {
-                VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                    Text("Heart rate zones · 7 days").font(StrandFont.headline)
-                    Chart(bars) { bar in
-                        BarMark(x: .value("Day", bar.date, unit: .day), y: .value("Minutes", bar.minutes))
-                            .foregroundStyle(by: .value("Zones", bar.band))
+            let totalMinutes = bars.reduce(0) { $0 + $1.minutes }
+            NavigationLink(value: TabRoute.performance(PerformanceContext(day: day, domain: .trend, metric: "hr_zones13_min")!)) {
+                PerformancePanel {
+                    VStack(alignment: .leading, spacing: NoopMetrics.space2) {
+                        HStack {
+                            Text("Heart rate zones · 7 days").font(StrandFont.headline)
+                            Spacer()
+                            if totalMinutes > 0 {
+                                Text(PerformanceFormat.duration(totalMinutes)).font(StrandFont.subhead).monospacedDigit()
+                                    .foregroundStyle(StrandPalette.textSecondary)
+                            }
+                            Image(systemName: "chevron.right").font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                        }
+                        Chart(bars) { bar in
+                            BarMark(x: .value("Day", bar.date, unit: .day), y: .value("Minutes", bar.minutes))
+                                .foregroundStyle(by: .value("Zones", bar.band))
+                        }
+                        .chartForegroundStyleScale([low: PerformanceDesign.recoveryHigh, high: PerformanceDesign.recoveryMedium])
+                        .chartXAxis { AxisMarks(values: .stride(by: .day)) { _ in AxisValueLabel(format: .dateTime.weekday(.narrow)) } }
+                        .frame(height: PerformanceDesign.compactChartHeight)
+                        Text("Minutes per day, from your strap's heart rate.")
+                            .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
                     }
-                    .chartForegroundStyleScale([low: PerformanceDesign.recoveryHigh, high: PerformanceDesign.recoveryMedium])
-                    .chartXAxis { AxisMarks(values: .stride(by: .day)) { _ in AxisValueLabel(format: .dateTime.weekday(.narrow)) } }
-                    .frame(height: PerformanceDesign.compactChartHeight)
-                    Text("Minutes per day, from your strap's heart rate.")
-                        .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
                 }
-            }
+            }.buttonStyle(.plain).foregroundStyle(StrandPalette.textPrimary)
         }
     }
 
     private func recoveryBars(_ snapshot: PerformanceSnapshot) -> some View {
         let points = snapshot.series["recovery"] ?? []
-        return PerformancePanel {
-            VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                Text("Recovery · 7 days").font(StrandFont.headline)
-                if points.isEmpty {
-                    Text("No recovery measurements in this period.").font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
-                } else {
-                    Chart(points, id: \.day) { point in
-                        if let date = PerformanceSnapshotModel.localNoon(point.day) {
-                            BarMark(x: .value("Day", date, unit: .day), y: .value("Recovery", point.value))
-                                .foregroundStyle(PerformanceContext.Domain.recovery.tint(score: point.value))
+        let avg = PerformanceContext.mean(points.map { Optional($0.value) })
+        return NavigationLink(value: TabRoute.performance(PerformanceContext(day: day, domain: .trend, metric: "recovery")!)) {
+            PerformancePanel {
+                VStack(alignment: .leading, spacing: NoopMetrics.space2) {
+                    HStack {
+                        Text("Recovery · 7 days").font(StrandFont.headline)
+                        Spacer()
+                        if let avg {
+                            Text(PerformanceFormat.value("recovery", avg)).font(StrandFont.subhead).monospacedDigit()
+                                .foregroundStyle(PerformanceContext.Domain.recovery.tint(score: avg))
                         }
-                    }.chartYScale(domain: 0...100).frame(height: PerformanceDesign.compactChartHeight)
+                        Image(systemName: "chevron.right").font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                    }
+                    if points.isEmpty {
+                        Text("No recovery measurements in this period.").font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                    } else {
+                        Chart(points, id: \.day) { point in
+                            if let date = PerformanceSnapshotModel.localNoon(point.day) {
+                                BarMark(x: .value("Day", date, unit: .day), y: .value("Recovery", point.value))
+                                    .foregroundStyle(PerformanceContext.Domain.recovery.tint(score: point.value))
+                            }
+                        }
+                        .chartXAxis { AxisMarks(values: .stride(by: .day)) { _ in AxisValueLabel(format: .dateTime.weekday(.narrow)) } }
+                        .chartYScale(domain: 0...100)
+                        .frame(height: PerformanceDesign.compactChartHeight)
+                    }
                 }
             }
-        }
+        }.buttonStyle(.plain).foregroundStyle(StrandPalette.textPrimary)
     }
 
     private func measure(_ key: String, _ snapshot: PerformanceSnapshot, fallback: Double? = nil) -> some View {
@@ -1506,6 +1530,7 @@ struct PerformanceExperienceView: View {
                 Text("No recorded activity for this day.").font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
             }
             if includeSleep && day == today {
+                AutoWorkoutCard()
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: NoopMetrics.space3) { addActivityButton; WorkoutStartControl(compact: true) }
                     VStack(alignment: .leading, spacing: NoopMetrics.space3) { addActivityButton; WorkoutStartControl(compact: true) }
