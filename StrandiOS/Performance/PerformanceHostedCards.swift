@@ -15,6 +15,7 @@ struct PerformanceHostedCards: View {
     let onCustomize: () -> Void
     @State private var sleepModel: SleepModel?
     @State private var sleepLoading = false
+    @State private var loadedID = ""
 
     private var cards: [HostedCard] { HostedCardPrefs.decodeEnabled(rawSelection) }
     private var needsSleepModel: Bool {
@@ -92,8 +93,14 @@ struct PerformanceHostedCards: View {
     }
 
     private func loadSleep() async {
-        sleepModel = nil
-        guard needsSleepModel else { sleepLoading = false; return }
+        let targetID = loadID
+        guard needsSleepModel else {
+            if sleepModel != nil { sleepModel = nil }
+            loadedID = ""
+            sleepLoading = false
+            return
+        }
+        if loadedID == targetID && sleepModel != nil { return }
         sleepLoading = true
         let sessions = await repo.allSleepSessions().filter {
             Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) <= day
@@ -108,6 +115,7 @@ struct PerformanceHostedCards: View {
             importedSleep: repo.importedSleep.filter { $0.key <= day },
             habitualMidsleepSec: habitual,
             motionByStart: motion))
+        loadedID = targetID
         sleepLoading = false
     }
 }

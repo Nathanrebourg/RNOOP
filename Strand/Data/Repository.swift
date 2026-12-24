@@ -383,7 +383,11 @@ final class Repository: ObservableObject {
         for id in rawPhysiologyReadIds(store: store) {   // active strap FIRST → it wins any shared timestamp
             lists.append((try? await store.gravitySamples(deviceId: id, from: from, to: to, limit: limit)) ?? [])
         }
-        return Self.mergeGravityByTs(lists)
+        let nonEmpty = lists.filter { !$0.isEmpty }
+        guard nonEmpty.count > 1 else { return nonEmpty.first ?? [] }
+        return await Task.detached(priority: .userInitiated) {
+            Self.mergeGravityByTs(nonEmpty)
+        }.value
     }
 
     /// Merge gravity lists into one time-ordered stream, deduped by timestamp with the FIRST list (the
@@ -1290,13 +1294,19 @@ final class Repository: ObservableObject {
         guard ids.count != 1 else {
             return (try? await store.hrSamples(deviceId: deviceId, from: from, to: to, limit: limit)) ?? []
         }
-        var byTs: [Int: HRSample] = [:]
+        var lists: [[HRSample]] = []
         for id in ids {
-            for s in (try? await store.hrSamples(deviceId: id, from: from, to: to, limit: limit)) ?? [] where byTs[s.ts] == nil {
-                byTs[s.ts] = s
-            }
+            let chunk = (try? await store.hrSamples(deviceId: id, from: from, to: to, limit: limit)) ?? []
+            if !chunk.isEmpty { lists.append(chunk) }
         }
-        return byTs.values.sorted { $0.ts < $1.ts }
+        guard lists.count > 1 else { return lists.first ?? [] }
+        return await Task.detached(priority: .userInitiated) {
+            var byTs: [Int: HRSample] = [:]
+            for list in lists {
+                for s in list where byTs[s.ts] == nil { byTs[s.ts] = s }
+            }
+            return byTs.values.sorted { $0.ts < $1.ts }
+        }.value
     }
 
     /// R-R beats across the active physical WHOOP and canonical history. Exact duplicates are removed
@@ -1315,7 +1325,11 @@ final class Repository: ObservableObject {
             lists.append((try? await store.rrIntervals(deviceId: id, from: from, to: to, limit: limit,
                 unlabelledAliasOfWhoop5: activeWhoop5 && id == Self.whoopSource)) ?? [])
         }
-        return Self.mergeRRByIdentity(lists)
+        let nonEmpty = lists.filter { !$0.isEmpty }
+        guard nonEmpty.count > 1 else { return nonEmpty.first ?? [] }
+        return await Task.detached(priority: .userInitiated) {
+            Self.mergeRRByIdentity(nonEmpty)
+        }.value
     }
 
     /// Logical day-start of the most recent day the active device has HR data for, or nil when the store is

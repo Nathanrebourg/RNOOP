@@ -167,7 +167,7 @@ struct SleepView: View {
             Group {
                 if let resolved {
                     // Each top-level section fades + rises in sequence on first appear (Reduce-Motion safe).
-                    VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+                    LazyVStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
                         if let sleepUndo { sleepUndoBanner(sleepUndo) }
                         SleepFreshnessNote(latestWakeTs: resolved.night.session.endTs)
                         if resultNoticeVisible {
@@ -187,7 +187,7 @@ struct SleepView: View {
                         // #sleep-layout: the analytical cards render in the user's saved order minus the
                         // hidden set, below the pinned Rest hero. Reordered via the Arrange sheet.
                         ForEach(Array(sleepVisibleSections.enumerated()), id: \.element) { idx, section in
-                            sleepSectionView(section, resolved).staggeredAppear(index: idx + 1)
+                            sleepSectionView(section, resolved).staggeredAppear(index: min(idx + 1, 2))
                         }
                     }
                 } else {
@@ -203,7 +203,11 @@ struct SleepView: View {
             .onChangeCompat(of: key) { newKey in
                 modelKey = newKey
                 navDaysCache = SleepModel.navDays(navSessions: navSessions)
+                #if os(iOS)
+                model = resolved
+                #else
                 model = buildModel()
+                #endif
                 // New data invalidates a navigated offset — the same offset would silently
                 // point at a different session. Snap back to last night. (#160)
                 nightOffset = 0
