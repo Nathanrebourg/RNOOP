@@ -43,6 +43,11 @@ struct PerformanceExperienceView: View {
     @State private var showManualSleep = false
     @State private var editingSleep: SleepEditSelection?
     @State private var nightHeartRate: [HRBucket] = []
+    /// "Sleep stress", estimated once when the night's heart rate loads (not in body).
+    @State private var nightStressResult: NightStressEstimate.Result?
+    /// Device + night the two values above belong to: a refresh of the same night keeps them on screen until
+    /// the new readings arrive, and another night never shows them.
+    @State private var nightHRKey = ""
     @State private var showManualWorkout = false
     @State private var planWorkouts: [WorkoutRow] = []
     @State private var planReady = false
@@ -840,7 +845,7 @@ struct PerformanceExperienceView: View {
     @ViewBuilder private func pillarContents(_ snapshot: PerformanceSnapshot) -> some View {
         if context.domain == .sleep {
             sleepDetail(snapshot)
-            nightStress
+            nightStress(snapshot)
             sleepWeek(snapshot)
             PerformancePanel {
                 VStack(spacing: 0) {
@@ -1192,14 +1197,17 @@ struct PerformanceExperienceView: View {
                         Text("Manual entry").font(StrandFont.footnote)
                     }
                     SleepStageTimeline(night: night, intervals: night.realSegments ?? [],
-                                       heartRate: nightHeartRate, days: repo.days)
+                                       heartRate: nightHRKey == nightKey(night) ? nightHeartRate : [], days: repo.days)
                 }
             }
-            .task(id: "\(repo.deviceId)|\(night.session.effectiveStartTs)-\(night.session.endTs)-\(repo.refreshSeq)") {
-                nightHeartRate = []
+            .task(id: "\(nightKey(night))-\(repo.refreshSeq)") {
+                let key = nightKey(night)
+                if nightHRKey != key { nightHeartRate = []; nightStressResult = nil; nightHRKey = key }
                 let readings = await repo.hrBuckets(from: night.session.effectiveStartTs,
                                                      to: night.session.endTs, bucketSeconds: 60)
-                if !Task.isCancelled { nightHeartRate = readings }
+                guard !Task.isCancelled, readings != nightHeartRate else { return }
+                nightHeartRate = readings
+                nightStressResult = NightStressEstimate.compute(readings)
             }
             .sheet(item: $editingSleep) { selection in
                 let target = selection.session
@@ -1220,9 +1228,14 @@ struct PerformanceExperienceView: View {
         }
     }
 
-    /// NROOP night stress estimate from the night HR already loaded for the sleep chart (no extra read).
-    @ViewBuilder private var nightStress: some View {
-        if let result = NightStressEstimate.compute(nightHeartRate) {
+    private func nightKey(_ night: Night) -> String {
+        "\(repo.deviceId)|\(night.session.effectiveStartTs)-\(night.session.endTs)"
+    }
+
+    /// NROOP night stress estimate from the night HR already loaded for the sleep chart (no extra read). Shown
+    /// only for the night it was computed from: a day without a night has no sleep stress.
+    @ViewBuilder private func nightStress(_ snapshot: PerformanceSnapshot) -> some View {
+        if let night = snapshot.night, nightHRKey == nightKey(night), let result = nightStressResult {
             PerformancePanel {
                 VStack(alignment: .leading, spacing: NoopMetrics.space3) {
                     Label("Sleep stress", systemImage: "waveform.path.ecg").font(StrandFont.headline)
