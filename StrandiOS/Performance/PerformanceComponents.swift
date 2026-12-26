@@ -63,6 +63,7 @@ enum PerformanceFormat {
         case "rhr": String(localized: "Resting heart rate")
         case "resp_rate": String(localized: "Respiratory rate")
         case "stress": String(localized: "Stress estimate")
+        case "sleep_restorative_min": String(localized: "Restorative sleep")
         default: metric(key)?.title ?? key
         }
     }

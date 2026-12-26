@@ -216,8 +216,11 @@ final class PerformanceSnapshotModel: ObservableObject {
     static func capture(repo: Repository, context: PerformanceContext, scope: Scope = .full) async -> PerformanceSnapshot {
         var result = PerformanceSnapshot(context: context)
         result.daily = repo.days.first { $0.day == context.day }
-        let requestedKeys = scope == .trend ? [context.metric ?? "hrv"]
+        var requestedKeys = scope == .trend ? [context.metric ?? "hrv"]
             : keys + (context.metric.map { keys.contains($0) ? [] : [$0] } ?? [])
+        if scope == .full || context.metric == "sleep_restorative_min" {
+            requestedKeys += ["sleep_deep_min", "sleep_rem_min"]
+        }
         // Share one store bulk read for each distinct window, then retain the per-key resolver output.
         let groupedKeys = Dictionary(grouping: requestedKeys) { key in
             scope == .trend ? context.shiftedDay(by: 1 - 2 * context.windowDays)
@@ -237,6 +240,18 @@ final class PerformanceSnapshotModel: ObservableObject {
                     return ResolvedMetricPoint(day: point.day, value: value, source: point.source,
                                                sourceKey: point.sourceKey, origin: point.origin)
                 }
+            }
+        }
+        if scope == .full || context.metric == "sleep_restorative_min" {
+            let deepByDay = Dictionary(uniqueKeysWithValues: (result.series["sleep_deep_min"] ?? []).map { ($0.day, $0) })
+            let remByDay = Dictionary(uniqueKeysWithValues: (result.series["sleep_rem_min"] ?? []).map { ($0.day, $0) })
+            result.series["sleep_restorative_min"] = deepByDay.keys.sorted().compactMap { day in
+                guard let deep = deepByDay[day], let rem = remByDay[day],
+                      deep.value.isFinite, rem.value.isFinite,
+                      let total = PerformanceContext.finite(deep.value + rem.value) else { return nil }
+                return ResolvedMetricPoint(day: day, value: total,
+                    source: deep.source == rem.source ? deep.source : Repository.whoopSource,
+                    sourceKey: "sleep_deep_min+sleep_rem_min", origin: .series)
             }
         }
         if scope == .full {

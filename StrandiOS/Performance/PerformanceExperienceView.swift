@@ -1486,7 +1486,7 @@ struct PerformanceExperienceView: View {
         return minutes > 0 ? minutes : nil
     }
 
-    private func activityList(_ snapshot: PerformanceSnapshot, includeSleep: Bool) -> some View {
+    private func activityList(_ snapshot: PerformanceSnapshot, includeSleep: Bool, showTodayControls: Bool = true) -> some View {
         let mainStarts = snapshot.night?.mainGroupStarts ?? []
         let naps = includeSleep ? snapshot.sleepSessions.filter { !mainStarts.contains($0.startTs) } : []
         return VStack(alignment: .leading, spacing: NoopMetrics.space2) {
@@ -1529,7 +1529,7 @@ struct PerformanceExperienceView: View {
             if snapshot.workouts.isEmpty, naps.isEmpty, !(includeSleep && snapshot.night != nil) {
                 Text("No recorded activity for this day.").font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
             }
-            if includeSleep && day == today {
+            if includeSleep && showTodayControls && day == today {
                 AutoWorkoutCard()
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: NoopMetrics.space3) { addActivityButton; WorkoutStartControl(compact: true) }
@@ -1728,9 +1728,14 @@ struct PerformanceExperienceView: View {
             Text("Prepare your activity").font(StrandFont.title1)
             Image("NathanWhoopSensor").resizable().scaledToFit().frame(maxWidth: .infinity).frame(height: PerformanceDesign.productHeight)
                 .accessibilityLabel("Your WHOOP 5.0 sensor")
-            if day == today { WorkoutStartControl() }
+            if day == today {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: NoopMetrics.space3) { addActivityButton; WorkoutStartControl(compact: true) }
+                    VStack(alignment: .leading, spacing: NoopMetrics.space3) { addActivityButton; WorkoutStartControl(compact: true) }
+                }
+            }
             PerformanceCoachLink(context: context)
-            activityList(snapshot, includeSleep: false)
+            activityList(snapshot, includeSleep: true, showTodayControls: false)
             NavigationLink { WeeklyPlanView().modifier(PerformanceLegacyContextReset()) } label: { Label("Weekly plan", systemImage: "calendar").font(StrandFont.subhead) }
             NavigationLink(value: TabRoute.workouts) { Label("Workout history", systemImage: "figure.run").font(StrandFont.subhead) }
         }

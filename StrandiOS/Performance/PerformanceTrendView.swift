@@ -31,11 +31,11 @@ struct PerformanceTrendView: View {
     private var loadID: String { context.id + "|" + repo.deviceId + "|" + String(dataRevision) + "|" + unitPreference + temperaturePreference + skinPreference + effortPreference }
 
     static let metricOptions = ["sleep_performance", "recovery", "strain", "hrv", "rhr", "resp_rate", "stress",
-                                "sleep_total_min", "hours_vs_needed_pct", "sleep_consistency", "sleep_efficiency",
+                                "sleep_total_min", "sleep_restorative_min", "hours_vs_needed_pct", "sleep_consistency", "sleep_efficiency",
                                 "steps_est", "hr_zones13_min", "hr_zones45_min", "strength_min",
                                 "fitness_age", "body_age", "vitality"]
     /// WHOOP draws daily totals and scores as bars, physiology as a line.
-    static let barMetrics: Set<String> = ["sleep_performance", "recovery", "strain", "sleep_total_min",
+    static let barMetrics: Set<String> = ["sleep_performance", "recovery", "strain", "sleep_total_min", "sleep_restorative_min",
                                           "hours_vs_needed_pct", "steps_est", "hr_zones13_min", "hr_zones45_min", "strength_min"]
     private var usesBars: Bool { Self.barMetrics.contains(key) }
 
