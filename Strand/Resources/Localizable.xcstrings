@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "You slept %@, %@ of your need.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "You slept %@, %@ of your need."}}, "fr": {"stringUnit": {"state": "translated", "value": "Vous avez dormi %1$@, soit %2$@ de votre besoin."}}}},
+    "You slept %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "You slept %@."}}, "fr": {"stringUnit": {"state": "translated", "value": "Vous avez dormi %@."}}}},
+    "Recovery %@, above your 30-day average (%@).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Recovery %@, above your 30-day average (%@)."}}, "fr": {"stringUnit": {"state": "translated", "value": "Récupération de %1$@, au-dessus de votre moyenne sur 30 jours (%2$@)."}}}},
+    "Recovery %@, below your 30-day average (%@).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Recovery %@, below your 30-day average (%@)."}}, "fr": {"stringUnit": {"state": "translated", "value": "Récupération de %1$@, en dessous de votre moyenne sur 30 jours (%2$@)."}}}},
+    "Recovery %@, close to your 30-day average (%@).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Recovery %@, close to your 30-day average (%@)."}}, "fr": {"stringUnit": {"state": "translated", "value": "Récupération de %1$@, proche de votre moyenne sur 30 jours (%2$@)."}}}},
+    "Recovery %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Recovery %@."}}, "fr": {"stringUnit": {"state": "translated", "value": "Récupération de %@."}}}},
+    "Effort %@ so far, for a target of %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Effort %@ so far, for a target of %@."}}, "fr": {"stringUnit": {"state": "translated", "value": "Effort de %1$@ pour l’instant, pour un objectif de %2$@."}}}},
+    "Effort %@, for a target of %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Effort %@, for a target of %@."}}, "fr": {"stringUnit": {"state": "translated", "value": "Effort de %1$@, pour un objectif de %2$@."}}}},
+    "Effort %@ so far.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Effort %@ so far."}}, "fr": {"stringUnit": {"state": "translated", "value": "Effort de %@ pour l’instant."}}}},
+    "Effort %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Effort %@."}}, "fr": {"stringUnit": {"state": "translated", "value": "Effort de %@."}}}},
     "Previous period": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Previous period"}}, "fr": {"stringUnit": {"state": "translated", "value": "Période précédente"}}}},
     "Next period": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Next period"}}, "fr": {"stringUnit": {"state": "translated", "value": "Période suivante"}}}},
     "Your average over this period (%@) is above your typical range (%@ – %@).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Your average over this period (%@) is above your typical range (%@ – %@)."}}, "fr": {"stringUnit": {"state": "translated", "value": "Votre moyenne sur cette période (%1$@) est au-dessus de votre plage typique (%2$@ – %3$@)."}}}},

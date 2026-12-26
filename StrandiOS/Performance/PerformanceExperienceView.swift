@@ -403,13 +403,13 @@ struct PerformanceExperienceView: View {
             ageSummary(snapshot)
             homeMeasurements(snapshot)
             HStack { Text(String(localized: "My Day")).font(StrandFont.title2); Spacer(); Button { routerRef?.requestQuickActions() } label: { Image(systemName: "plus").frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter) }.accessibilityLabel("Quick actions") }
-            PerformancePanel {
-                VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                    Label("Your Daily Outlook", systemImage: "sun.max").font(StrandFont.headline)
-                    Text(dailyOutlook(snapshot))
-                        .font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
-                }
-            }
+            DailyOutlookCard(day: day, isToday: day == today,
+                             sleep: snapshot.value("sleep_total_min"),
+                             sleepShare: snapshot.value("hours_vs_needed_pct"),
+                             recovery: snapshot.value("recovery"),
+                             recoveryBaseline: snapshot.baselines["recovery"],
+                             effort: displayedScore(.effort, snapshot),
+                             fallback: dailyOutlook(snapshot))
             PerformanceCoachLink(context: context)
             NavigationLink(value: TabRoute.workouts) { Label("All activities", systemImage: "figure.run").font(StrandFont.subhead) }
             activityList(snapshot, includeSleep: true)
