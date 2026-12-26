@@ -134,6 +134,92 @@ final class BackfillMetaForgeryTests: XCTestCase {
         XCTAssertFalse(control.isBackfilling)
     }
 
+    // MARK: - chunk boundaries and acknowledgement order
+
+    /// The records each chunk decoded, by their own unix timestamp. The extractor runs OFF the main actor,
+    /// so the log is lock-protected.
+    private final class ChunkLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var chunks: [[Int]] = []
+        func append(_ records: [Int]) { lock.lock(); chunks.append(records); lock.unlock() }
+        var all: [[Int]] { lock.lock(); defer { lock.unlock() }; return chunks }
+    }
+
+    private func hexBytes(_ s: String) -> [UInt8] {
+        stride(from: 0, to: s.count, by: 2).map { offset in
+            let start = s.index(s.startIndex, offsetBy: offset)
+            return UInt8(s[start..<s.index(start, offsetBy: 2)], radix: 16)!
+        }
+    }
+
+    @MainActor private func makeRecordingBackfiller(_ chunks: ChunkLog,
+                                                    acks: @escaping (UInt32) -> Void) -> Backfiller {
+        Backfiller(store: NoopStore(), deviceId: "test", ackTrim: { trim, _ in acks(trim) },
+                   extract: { parsed, _, _, _, _, _ in
+                       chunks.append(parsed.compactMap { $0.parsed["unix"]?.intValue })
+                       return Streams()
+                   })
+    }
+
+    /// `ingest` parses only the metadata frames that steer the offload and buffers everything else as it
+    /// is. This pins what that must never change: every record is decoded with the chunk that was open when
+    /// it arrived, in arrival order, and the strap is acknowledged once per HISTORY_END, in order. A record
+    /// in the wrong chunk would be acknowledged before it is stored, and the strap would then delete it.
+    @MainActor func testRecordsKeepTheirChunkAndTheirOrderAndEachEndIsAcknowledgedOnce() async {
+        // Three real WHOOP 4.0 v25 records, one second apart (BackfillerSessionTallyTests).
+        let records = [
+            "aa50000c2f190013390000140d2b6a4075010068a2010032fdbcfd98fdd3fdccfd47ffb00366064f073e06c103d3016cffa2fc87fa2ffae5fdbe03140675060c0510012dff1bfec0018f3c500500010068dc8f44",
+            "aa50000c2f190014390000150d2b6a487001003ab301008dfd6afdaffda9fdaffd68fddbfb0dfc09fd77fe89fe62febffec9fe91ff0bff81ff5fff3e00d600790078ff3dff4bff801d553c5005010000d7c016b3",
+            "aa50000c2f190015390000160d2b6a586b01006d8f0100a3ff94ffc4ffbcffbeff22004a009400cb0048005d006b004400d700130115013301f20088001d0031ffd9fe5eff75ff0048933c50050001008bdf2c2c",
+        ].map(hexBytes)
+        let first = 1_781_206_292
+        let chunks = ChunkLog()
+        var acked: [UInt32] = []
+        let backfiller = makeRecordingBackfiller(chunks) { acked.append($0) }
+        backfiller.begin(family: .whoop4)
+
+        await backfiller.ingest(records[0])
+        await backfiller.ingest(records[1])
+        await backfiller.ingest(historyEndFrame(trim: 1))
+        await backfiller.ingest(records[2])
+        await backfiller.ingest(historyEndFrame(trim: 2))
+        await backfiller.ingest(historyEndFrame(trim: 3))   // an END that carries no records still acks
+        XCTAssertTrue(backfiller.isBackfilling)
+        await backfiller.ingest(frameFromPayload([], type: 49, seq: 0, cmd: 3))
+
+        XCTAssertEqual(chunks.all, [[first, first + 1], [first + 2]])
+        XCTAssertEqual(acked, [1, 2, 3])
+        XCTAssertFalse(backfiller.isBackfilling, "HISTORY_COMPLETE closes the session")
+
+        // Closed: a late record is not buffered, so the next END has nothing to decode.
+        await backfiller.ingest(records[0])
+        await backfiller.ingest(historyEndFrame(trim: 4))
+        XCTAssertEqual(chunks.all.count, 2, "a record after HISTORY_COMPLETE must not open a chunk")
+    }
+
+    /// The same contract on real WHOOP 5.0 frames, where the type byte sits four bytes later. HISTORY_START
+    /// drops what the previous stream left behind, so the chunk holds only the records after it.
+    @MainActor func testTheWhoop5MarkersSteerTheSameStateMachine() async {
+        let recordA = hexBytes("aa01740001003fb12f1280733d8401b69f266a66460066025a0265020000000000007b0a8d656463ff0012163cf6a439bf2924fd3ed763fe3e3200aa000000000000000000f7000901f10b0007010c020c00000000000000000000000000000000000000000000000100656f1e1e0000009d61a7c00000003e862817")
+        let recordB = hexBytes("aa01740001003fb12f1280753d8401b89f266a664600650153020000000000000000f8018d656365ff80702f3c7b7039bf71f5fd3e142a003f3200aa000000000000000000f7000901f30b0007010c020c0000000000000000000000000000000000000000000000010066701f1e0000005e77a8c00000001194fc6a")
+        let start = hexBytes("aa012c0001002cd1312c0184a3266ad7230d0000005200000000000000320000002600000001000000000000000b010034497926")
+        let end = hexBytes("aa011c00010023d1316a0284a3266a0a373d00000041b601001000000000000044d21e3d")
+        let chunks = ChunkLog()
+        var acked: [UInt32] = []
+        let backfiller = makeRecordingBackfiller(chunks) { acked.append($0) }
+        backfiller.begin(family: .whoop5)
+
+        await backfiller.ingest(recordB)
+        await backfiller.ingest(start)
+        await backfiller.ingest(recordA)
+        await backfiller.ingest(recordB)
+        await backfiller.ingest(end)
+
+        XCTAssertEqual(chunks.all, [[1_780_916_150, 1_780_916_152]])
+        XCTAssertEqual(acked, [112_193])
+        XCTAssertTrue(backfiller.isBackfilling, "only HISTORY_COMPLETE closes the session")
+    }
+
     // MARK: - the acknowledgement block is EXEMPT from the payload bound (D7, decision 4)
 
     /// The eight bytes the trim acknowledgement mirrors back to the strap reach INTO the CRC32 trailer
