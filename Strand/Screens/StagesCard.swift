@@ -700,28 +700,6 @@ struct StageDetailView: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    /// WHOOP's diagonal-hatched timeline track: subtle 45° stripes over a dark inset well — reads
-    /// as "the whole night" behind the solid stage segments, and makes gaps (other stages) obvious
-    /// without drawing anything for them.
-    private struct StageHatchedTrack: View {
-        var body: some View {
-            ZStack {
-                Rectangle().fill(StrandPalette.surfaceInset.opacity(0.9))
-                Canvas { context, size in
-                    var path = Path()
-                    let step: CGFloat = 5
-                    var x: CGFloat = -size.height
-                    while x < size.width {
-                        path.move(to: CGPoint(x: x, y: size.height))
-                        path.addLine(to: CGPoint(x: x + size.height, y: 0))
-                        x += step
-                    }
-                    context.stroke(path, with: .color(StrandPalette.textTertiary.opacity(0.16)), lineWidth: 1)
-                }
-            }
-        }
-    }
-
     private func efficiencyText(_ night: Night) -> String {
         let e = efficiencyPct(night)
         return e.map { "\(Int($0.rounded()))%" } ?? "—"
@@ -745,142 +723,172 @@ struct StageDetailView: View {
 
 }
 
+/// WHOOP's diagonal-hatched track: subtle 45° stripes over a dark inset well. Reads as "the whole" behind a solid
+/// part, and makes what is missing obvious without drawing anything for it.
+struct StageHatchedTrack: View {
+    var body: some View {
+        ZStack {
+            Rectangle().fill(StrandPalette.surfaceInset.opacity(0.9))
+            Canvas { context, size in
+                var path = Path()
+                let step: CGFloat = 5
+                var x: CGFloat = -size.height
+                while x < size.width {
+                    path.move(to: CGPoint(x: x, y: size.height))
+                    path.addLine(to: CGPoint(x: x + size.height, y: 0))
+                    x += step
+                }
+                context.stroke(path, with: .color(StrandPalette.textTertiary.opacity(0.16)), lineWidth: 1)
+            }
+        }
+    }
+}
+
 #if os(iOS)
-/// Recorded heart rate and stage totals for the selected night.
+/// The night the way WHOOP lays it out: the recorded heart rate, then one row per stage with its share of the night,
+/// its duration, and the user's own usual range on the same bar. Real segments and real nights only.
 struct SleepStageTimeline: View {
     let night: Night
     let intervals: [SleepInterval]
     let heartRate: [HRBucket]
     let days: [DailyMetric]
     @State private var highlighted: SleepStage?
+    /// The user's usual night, worked out when the night or the history changes (not in body).
+    @State private var typical = SleepStageTypicals.none
 
-    private var history: [DailyMetric] {
-        let wake = Date(timeIntervalSince1970: TimeInterval(night.session.endTs))
-        let day = Repository.localDayKey(wake)
-        guard let lower = Calendar.current.date(byAdding: .day, value: -30, to: wake) else { return [] }
-        let lowerDay = Repository.localDayKey(lower)
-        return days.filter { $0.day >= lowerDay && $0.day < day }
+    private struct TypicalInputs: Equatable {
+        let wakeTs: Int
+        let days: [DailyMetric]
     }
 
+    private static let order: [SleepStage] = [.awake, .light, .deep, .rem]
+
     var body: some View {
-        let stages: [SleepStage] = [.awake, .light, .deep, .rem]
         let minutes = [night.stages.awake, night.stages.light, night.stages.deep, night.stages.rem]
         let span = Double(night.session.endTs - night.session.effectiveStartTs)
-        let clock = AppClock.hourMinuteFormatter()
-        let baseline = history
         VStack(alignment: .leading, spacing: NoopMetrics.space3) {
-            if span > 0 {
-                Text("Sleeping heart rate").font(StrandFont.overline)
-                SleepHRChart(nightHR: heartRate, intervals: intervals, origin: 0, span: span,
-                             night: night, selectedStage: highlighted, timeFormatter: clock)
-                    .frame(height: PerformanceDesign.stageChartHeight)
-                HStack {
-                    Text(clock.string(from: night.onsetDate))
-                    Spacer()
-                    Text(clock.string(from: night.onsetDate.addingTimeInterval(span / 2)))
-                    Spacer()
-                    Text(clock.string(from: night.onsetDate.addingTimeInterval(span)))
-                }
-                .font(StrandFont.footnote)
-                .foregroundStyle(StrandPalette.textSecondary)
-            }
+            if span > 0 { heartRateChart(span) }
             if let percentages = StagePercentages.wholePercentages(minutes) {
-                let typicalShares = stages.map { stage in
-                    mean(baseline.compactMap { typicalShare(stage, row: $0) })
+                legend(span)
+                ForEach(Self.order.indices, id: \.self) { index in
+                    stageRow(Self.order[index], minutes: minutes[index], percent: percentages[index])
                 }
-                ForEach(stages.indices, id: \.self) { index in
-                    stageRow(stages[index], minutes: minutes[index], percent: percentages[index], typical: typicalShares[index])
-                }
-                if typicalShares.contains(where: { $0 != nil }) {
-                    HStack(spacing: NoopMetrics.space2) {
-                        Rectangle().fill(StrandPalette.textPrimary)
-                            .frame(width: NoopMetrics.hairlineWidth, height: NoopMetrics.space2)
-                        Text("Typical share · 30-day average")
-                    }
-                    .font(StrandFont.footnote)
-                    .foregroundStyle(StrandPalette.textSecondary)
-                }
-
                 Divider()
-                let restorative = night.stages.deep + night.stages.rem
-                let average = mean(baseline.compactMap { row in
-                    guard let deep = row.deepMin, let rem = row.remMin else { return nil }
-                    return deep + rem
-                })
-                HStack {
-                    VStack(alignment: .leading, spacing: NoopMetrics.space1) {
-                        Text("Restorative sleep").font(StrandFont.headline)
-                        Text("Deep + REM").font(StrandFont.footnote)
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: NoopMetrics.space1) {
-                        Text(PerformanceFormat.duration(restorative)).font(StrandFont.headline)
-                        if let average {
-                            Text(String(localized: "30-day avg. \(PerformanceFormat.duration(average))"))
-                                .font(StrandFont.footnote)
-                        }
-                    }
-                }
+                restorativeRow
             } else {
                 Text("Sleep stages unavailable").font(StrandFont.footnote)
             }
         }
         .tint(PerformanceDesign.sleep)
+        .task(id: TypicalInputs(wakeTs: night.session.endTs, days: days)) { typical = usualNight() }
     }
 
-    private func stageRow(_ stage: SleepStage, minutes: Double, percent: Int, typical: Double?) -> some View {
-        let color = StrandPalette.sleepStageColor(stage)
-        return Button {
-            highlighted = highlighted == stage ? nil : stage
-        } label: {
-            VStack(alignment: .leading, spacing: NoopMetrics.space1) {
-                HStack(spacing: NoopMetrics.space2) {
-                    Circle().fill(color).frame(width: NoopMetrics.space2, height: NoopMetrics.space2)
-                    Text(stage.label)
-                    Text(Double(percent) / 100, format: .percent).foregroundStyle(color)
-                    Spacer()
-                    Text(PerformanceFormat.duration(minutes)).monospacedDigit()
-                }
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(StrandPalette.surfaceInset)
-                        Capsule().fill(color.opacity(highlighted == nil || highlighted == stage ? 1 : 0.45))
-                            .frame(width: geometry.size.width * CGFloat(percent) / 100)
-                        if let typical {
-                            Rectangle().fill(StrandPalette.textPrimary)
-                                .frame(width: 2)
-                                .offset(x: max(0, geometry.size.width - 2) * CGFloat(typical))
-                        }
-                    }
-                }
-                .frame(height: NoopMetrics.space2)
+    /// The 30 days before this night, itself left out.
+    private func usualNight() -> SleepStageTypicals {
+        let wake = Date(timeIntervalSince1970: TimeInterval(night.session.endTs))
+        guard let lower = Calendar.current.date(byAdding: .day, value: -30, to: wake) else { return .none }
+        return SleepStageTypicals.build(days: days, wakeDay: Repository.localDayKey(wake),
+                                        lowerDay: Repository.localDayKey(lower))
+    }
+
+    private func heartRateChart(_ span: TimeInterval) -> some View {
+        let clock = AppClock.hourMinuteFormatter()
+        return VStack(alignment: .leading, spacing: NoopMetrics.space3) {
+            Text("Sleeping heart rate").font(StrandFont.overline)
+            SleepHRChart(nightHR: heartRate, intervals: intervals, origin: 0, span: span,
+                         night: night, selectedStage: highlighted, timeFormatter: clock)
+                .frame(height: PerformanceDesign.stageChartHeight)
+            HStack {
+                Text(clock.string(from: night.onsetDate))
+                Spacer()
+                Text(clock.string(from: night.onsetDate.addingTimeInterval(span / 2)))
+                Spacer()
+                Text(clock.string(from: night.onsetDate.addingTimeInterval(span)))
             }
             .font(StrandFont.footnote)
+            .foregroundStyle(StrandPalette.textSecondary)
+        }
+    }
+
+    /// What the dashed band means, and the night's length from onset to wake.
+    private func legend(_ span: TimeInterval) -> some View {
+        HStack(spacing: NoopMetrics.space2) {
+            if !typical.shares.isEmpty {
+                PerformanceTypicalBand().frame(width: NoopMetrics.space3, height: NoopMetrics.space3)
+                    .accessibilityHidden(true)
+                Text("Typical range")
+            }
+            Spacer()
+            if span > 0 {
+                Text("Duration")
+                Text(PerformanceFormat.duration(span / 60)).font(StrandFont.headline).monospacedDigit()
+                    .foregroundStyle(StrandPalette.textPrimary)
+            }
+        }
+        .font(StrandFont.overline).textCase(.uppercase)
+        .foregroundStyle(StrandPalette.textSecondary)
+    }
+
+    private func stageRow(_ stage: SleepStage, minutes: Double, percent: Int) -> some View {
+        let color = StrandPalette.sleepStageColor(stage)
+        let selected = highlighted == stage
+        let faded = highlighted != nil && !selected
+        return Button {
+            highlighted = selected ? nil : stage
+        } label: {
+            VStack(alignment: .leading, spacing: NoopMetrics.space2) {
+                HStack(spacing: NoopMetrics.space2) {
+                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                        .font(StrandFont.headline)
+                        .foregroundStyle(selected ? color : StrandPalette.textPrimary)
+                        .accessibilityHidden(true)
+                    // Deep sleep under WHOOP's name for it, slow-wave sleep.
+                    Text(stage == .deep ? String(localized: "SWS (Deep)") : stage.label)
+                        .font(StrandFont.overline).tracking(PerformanceDesign.labelTracking).textCase(.uppercase)
+                    Text(Double(percent) / 100, format: .percent)
+                        .font(StrandFont.footnote).monospacedDigit().foregroundStyle(color)
+                    Spacer()
+                    Text(PerformanceFormat.duration(minutes)).font(StrandFont.headline).monospacedDigit()
+                }
+                PerformanceShareBar(fraction: Double(percent) / 100, color: color.opacity(faded ? 0.45 : 1),
+                                    typical: typical.shares[stage])
+            }
+            .foregroundStyle(StrandPalette.textPrimary)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(typical.map {
-            String(localized: "Typical share \($0.formatted(.percent.precision(.fractionLength(0))))")
-        } ?? "")
+        .accessibilityValue(typicalText(stage))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func typicalShare(_ stage: SleepStage, row: DailyMetric) -> Double? {
-        guard let deep = row.deepMin, let rem = row.remMin, let light = row.lightMin,
-              let efficiency = row.efficiency, efficiency.isFinite, efficiency > 0 else { return nil }
-        let fraction = efficiency > 1 ? efficiency / 100 : efficiency
-        let asleep = deep + rem + light
-        guard fraction <= 1, asleep.isFinite, asleep > 0, min(deep, min(rem, light)) >= 0 else { return nil }
-        switch stage {
-        case .awake: return 1 - fraction
-        case .light: return light / asleep * fraction
-        case .deep: return deep / asleep * fraction
-        case .rem: return rem / asleep * fraction
+    private func typicalText(_ stage: SleepStage) -> String {
+        guard let range = typical.shares[stage] else { return "" }
+        let style = FloatingPointFormatStyle<Double>.Percent.percent.precision(.fractionLength(0))
+        return String(localized: "Typical range \(range.lowerBound.formatted(style)) to \(range.upperBound.formatted(style))")
+    }
+
+    private var restorativeRow: some View {
+        let minutes = night.stages.deep + night.stages.rem
+        let direction = PerformanceExperienceView.direction(minutes, typical.restorativeMinutes)
+        return HStack(alignment: .firstTextBaseline, spacing: NoopMetrics.space2) {
+            VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+                Text("Restorative sleep")
+                    .font(StrandFont.overline).tracking(PerformanceDesign.labelTracking).textCase(.uppercase)
+                Text("Deep + REM").font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: NoopMetrics.space1) {
+                HStack(spacing: NoopMetrics.space1) {
+                    Text(PerformanceFormat.duration(minutes)).font(StrandFont.headline).monospacedDigit()
+                    if direction != 0 { PerformanceTrendArrow(direction: direction, favorable: direction > 0) }
+                }
+                if let average = typical.restorativeMinutes {
+                    Text(String(localized: "30-day avg. \(PerformanceFormat.duration(average))"))
+                        .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                }
+            }
         }
-    }
-
-    private func mean(_ values: [Double]) -> Double? {
-        let usable = values.filter { $0.isFinite && $0 >= 0 }
-        guard !usable.isEmpty else { return nil }
-        return usable.reduce(0, +) / Double(usable.count)
+        .accessibilityElement(children: .combine)
     }
 }
 #endif

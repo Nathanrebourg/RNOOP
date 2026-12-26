@@ -798,9 +798,6 @@ struct PerformanceExperienceView: View {
 
     @ViewBuilder private func pillarContents(_ snapshot: PerformanceSnapshot) -> some View {
         if context.domain == .sleep {
-            sleepDetail(snapshot)
-            nightStress(snapshot)
-            sleepWeek(snapshot)
             PerformancePanel {
                 VStack(spacing: 0) {
                     measure("sleep_performance", snapshot)
@@ -818,6 +815,9 @@ struct PerformanceExperienceView: View {
                     measure("sleep_debt_min", snapshot)
                 }
             }
+            sleepDetail(snapshot)
+            nightStress(snapshot)
+            sleepWeek(snapshot)
             PerformanceFullHistoryLink(key: context.domain.metricKey)
             PerformanceCoachLink(context: context)
             Button { showManualSleep = true } label: {

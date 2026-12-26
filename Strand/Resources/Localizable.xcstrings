@@ -1,6 +1,8 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "SWS (Deep)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "SWS (Deep)"}}, "fr": {"stringUnit": {"state": "translated", "value": "Profond (SWS)"}}}},
+    "Typical range %@ to %@": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Typical range %@ to %@"}}, "fr": {"stringUnit": {"state": "translated", "value": "Plage typique de %1$@ à %2$@"}}}},
     "Workout not saved": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Workout not saved"}}, "fr": {"stringUnit": {"state": "translated", "value": "Séance non enregistrée"}}}},
     "This session was not saved: it lasted under a minute, or the strap sent no heart rate.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This session was not saved: it lasted under a minute, or the strap sent no heart rate."}}, "fr": {"stringUnit": {"state": "translated", "value": "Cette séance n’a pas été enregistrée : elle a duré moins d’une minute, ou le bracelet n’a envoyé aucune fréquence cardiaque."}}}},
     "Last night is not counted yet.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Last night is not counted yet."}}, "fr": {"stringUnit": {"state": "translated", "value": "La nuit dernière n’est pas encore prise en compte."}}}},

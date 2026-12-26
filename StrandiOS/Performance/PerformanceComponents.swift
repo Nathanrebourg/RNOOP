@@ -131,6 +131,63 @@ struct DatedPerformanceScoreRing: View {
     }
 }
 
+/// The dashed band that marks a usual range, on a share bar and in its legend.
+struct PerformanceTypicalBand: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(StrandPalette.textPrimary.opacity(0.14))
+            .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .strokeBorder(StrandPalette.textPrimary.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+    }
+}
+
+/// A share of a whole: a hatched track, the solid part, and optionally the user's usual range over both.
+struct PerformanceShareBar: View {
+    let fraction: Double
+    let color: Color
+    var typical: ClosedRange<Double>? = nil
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            ZStack(alignment: .leading) {
+                StageHatchedTrack().clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                RoundedRectangle(cornerRadius: 3, style: .continuous).fill(color)
+                    .frame(width: width * CGFloat(min(1, max(0, fraction))))
+                if let typical {
+                    let band = bandFrame(typical, width: width)
+                    PerformanceTypicalBand().frame(width: band.width).offset(x: band.minX)
+                }
+            }
+        }
+        .frame(height: NoopMetrics.space3)
+        .accessibilityHidden(true)
+    }
+
+    /// Never thinner than its own dashes (a very regular night has a range a few points wide), and kept inside
+    /// the track.
+    private func bandFrame(_ range: ClosedRange<Double>, width: CGFloat) -> CGRect {
+        let low = min(1, max(0, range.lowerBound)), high = min(1, max(0, range.upperBound))
+        let band = min(width, max(NoopMetrics.space2, width * CGFloat(high - low)))
+        let middle = width * CGFloat(low + high) / 2
+        return CGRect(x: min(width - band, max(0, middle - band / 2)), y: 0, width: band, height: 0)
+    }
+}
+
+/// Which way today sits from its 30-day average. Coloured only when that direction is known to be good or not;
+/// the figures beside it already say it in words, so it is silent for VoiceOver.
+struct PerformanceTrendArrow: View {
+    let direction: Int
+    var favorable: Bool? = nil
+    var body: some View {
+        Image(systemName: direction > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
+            .font(StrandFont.footnote)
+            .foregroundStyle(favorable.map { $0 ? PerformanceDesign.recoveryHigh : PerformanceDesign.recoveryMedium }
+                             ?? StrandPalette.textSecondary)
+            .accessibilityHidden(true)
+    }
+}
+
 /// WHOOP's sleep bands: Optimal at 85 % and above, Sufficient from 70 %, Poor below.
 enum PerformanceBand {
     case poor, sufficient, optimal
