@@ -65,6 +65,29 @@ extension WhoopStore {
         }
     }
 
+    /// Points for SEVERAL keys on days in [from, to], grouped by key and oldest day first within a key.
+    /// One statement for a screen that needs a handful of metrics: the other metrics of the window, which the
+    /// range-only read below returns as well, are never read. An empty `keys` reads nothing.
+    public func metricSeries(deviceId: String, keys: [String], from: String, to: String) async throws -> [MetricPoint] {
+        guard !keys.isEmpty else { return [] }
+        let arguments = StatementArguments([deviceId] + keys + [from, to])
+        return try syncRead { db in
+            try Row.fetchAll(db, sql: Self.metricSeriesSQL(keyCount: keys.count), arguments: arguments)
+                .map { MetricPoint(day: $0["day"], key: $0["key"], value: $0["value"]) }
+        }
+    }
+
+    /// The statement behind the several-keys read, apart so a test can pin its query plan: it must be served
+    /// by idx_metricSeries_device_key_day.
+    static func metricSeriesSQL(keyCount: Int) -> String {
+        let placeholders = Array(repeating: "?", count: keyCount).joined(separator: ", ")
+        return """
+            SELECT day, key, value FROM metricSeries
+            WHERE deviceId = ? AND key IN (\(placeholders)) AND day >= ? AND day <= ?
+            ORDER BY key ASC, day ASC
+            """
+    }
+
     /// Every metric for a device and day range, used by the fused read without one query per metric.
     public func metricSeries(deviceId: String, from: String, to: String) async throws -> [MetricPoint] {
         try syncRead { db in

@@ -65,6 +65,50 @@ final class MetricSeriesStoreTests: XCTestCase {
         XCTAssertEqual(rec[0], MetricPoint(day: "2026-05-10", key: "recovery", value: 72))
     }
 
+    // MARK: - several keys in one read
+
+    /// The screens' bulk read: only the requested keys, inside the window, for one device. Everything else in
+    /// the table (other keys, other days, other devices) must stay on disk.
+    func testSeveralKeysReadOnlyTheRequestedKeysInTheWindow() async throws {
+        let store = try await WhoopStore.inMemory()
+        try await store.upsertMetricSeries([
+            MetricPoint(day: "2026-05-02", key: "vo2max", value: 44),
+            MetricPoint(day: "2026-05-01", key: "vo2max_est", value: 41),
+            MetricPoint(day: "2026-05-01", key: "vo2max", value: 43),
+            MetricPoint(day: "2026-05-01", key: "recovery", value: 72),      // another key
+            MetricPoint(day: "2026-04-30", key: "vo2max", value: 40),        // before the window
+            MetricPoint(day: "2026-05-04", key: "vo2max", value: 50),        // after the window
+        ], deviceId: "devA")
+        try await store.upsertMetricSeries([
+            MetricPoint(day: "2026-05-01", key: "vo2max", value: 99),
+        ], deviceId: "devB")
+
+        let rows = try await store.metricSeries(deviceId: "devA", keys: ["vo2max", "vo2max_est", "absent"],
+                                                from: "2026-05-01", to: "2026-05-03")
+        XCTAssertEqual(Set(rows.map(\.key)), ["vo2max", "vo2max_est"])
+        XCTAssertEqual(rows.filter { $0.key == "vo2max" }, [
+            MetricPoint(day: "2026-05-01", key: "vo2max", value: 43),
+            MetricPoint(day: "2026-05-02", key: "vo2max", value: 44),
+        ], "oldest day first within a key")
+        XCTAssertEqual(rows.filter { $0.key == "vo2max_est" }.map(\.value), [41])
+
+        let none = try await store.metricSeries(deviceId: "devA", keys: [], from: "2026-05-01", to: "2026-05-03")
+        XCTAssertEqual(none, [], "no key asked for, nothing read")
+    }
+
+    /// The read must be served by the per-metric index. A plan that walks the (deviceId, day, key) primary key
+    /// instead reads every metric of every day, which is the cost this accessor exists to avoid.
+    func testSeveralKeysAreServedByThePerMetricIndex() async throws {
+        let store = try await WhoopStore.inMemory()
+        let plan = try await store.registryWriter.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + WhoopStore.metricSeriesSQL(keyCount: 3),
+                             arguments: ["devA", "a", "b", "c", "0000-01-01", "9999-12-31"])
+                .map { $0["detail"] as String }
+        }
+        XCTAssertTrue(plan.contains { $0.contains("idx_metricSeries_device_key_day") && $0.contains("key=?") },
+                      "unexpected plan: \(plan)")
+    }
+
     // MARK: - idempotency + conflict-update
 
     func testIdempotencyAndConflictUpdate() async throws {

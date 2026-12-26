@@ -274,6 +274,50 @@ final class PerformanceSnapshotTests: XCTestCase {
         XCTAssertTrue(snapshot.workouts.isEmpty)
     }
 
+    /// The bulk resolver reads several metrics at once; the single one stays the reference. Same sources, same
+    /// precedence, same points, whichever way a screen asks.
+    func testBulkResolverMatchesTheSingleKeyResolver() async throws {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        let computed = Repository.whoopSource + "-noop"
+        _ = try await store.upsertDailyMetrics([row("2026-11-12"), row("2026-11-14", recovery: 41)],
+                                               deviceId: computed)
+        _ = try await store.upsertDailyMetrics([row("2026-11-14", recovery: 80)], deviceId: Repository.whoopSource)
+        _ = try await store.upsertMetricSeries([
+            .init(day: "2026-11-13", key: "hrv", value: 61), .init(day: "2026-11-14", key: "hrv", value: 62),
+            .init(day: "2026-10-01", key: "vo2max_est", value: 38), .init(day: "2026-11-14", key: "vo2max_est", value: 39),
+            .init(day: "2026-11-14", key: "unrelated", value: 1)
+        ], deviceId: computed)
+        _ = try await store.upsertMetricSeries([
+            .init(day: "2026-11-13", key: "hrv", value: 70), .init(day: "2026-11-10", key: "vo2max", value: 45)
+        ], deviceId: Repository.whoopSource)
+        _ = try await store.upsertMetricSeries([
+            .init(day: "2026-11-11", key: "vo2max", value: 47), .init(day: "2026-11-09", key: "hrv", value: 50),
+            .init(day: "2026-11-14", key: "steps", value: 9000)
+        ], deviceId: Repository.appleHealthSource)
+
+        for (source, keys) in [(Repository.whoopSource, ["hrv", "recovery", "strain", "vo2max", "vo2max_est", "steps_est"]),
+                               (Repository.whoopSource, ["vo2max"]), (Repository.appleHealthSource, ["steps", "vo2max", "hrv"])] {
+            for from in ["0000-01-01", "2026-11-13"] {
+                let bulk = await repo.resolvedSeries(keys: keys, source: source, from: from, to: "2026-11-14")
+                XCTAssertEqual(Set(bulk.keys), Set(keys))
+                for key in keys {
+                    let single = await repo.resolvedSeries(key: key, source: source, from: from, to: "2026-11-14")
+                    let many = try XCTUnwrap(bulk[key])
+                    XCTAssertEqual(many.points.map(\.day), single.points.map(\.day), "\(key) from \(from)")
+                    XCTAssertEqual(many.points.map(\.value), single.points.map(\.value), "\(key) from \(from)")
+                    XCTAssertEqual(many.points.map(\.source), single.points.map(\.source), "\(key) from \(from)")
+                    XCTAssertEqual(many.points.map(\.origin), single.points.map(\.origin), "\(key) from \(from)")
+                    XCTAssertEqual(many.hadReadErrors, single.hadReadErrors)
+                }
+            }
+        }
+        let recovery = await repo.resolvedSeries(keys: ["recovery"], source: Repository.whoopSource,
+                                                 from: "2026-11-14", to: "2026-11-14")
+        XCTAssertEqual(recovery["recovery"]?.points.map(\.value), [80], "the imported row outranks the computed one")
+    }
+
     func testTrendOnlyLoadKeepsStoredStressAndSelectedSkinTemperature() async throws {
         let store = try await WhoopStore.inMemory()
         let repo = Repository(deviceId: Repository.whoopSource)

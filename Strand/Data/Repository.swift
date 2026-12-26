@@ -2387,6 +2387,10 @@ final class Repository: ObservableObject {
 
     /// Resolve several keys from one exact window while reading each source partition once. Used by
     /// PerformanceSnapshot, where many metrics share the same source and date bounds.
+    ///
+    /// Only the requested keys are read. A window can be the full history (VO2 max) and a source can carry
+    /// dozens of metrics per day, so reading the whole partition for one or two of them cost far more than
+    /// the single-key resolver it replaced.
     func resolvedSeries(keys: [String], source preferredSource: String, from: String,
                         to: String) async -> [String: MetricSeriesResolution] {
         let candidateMap = Dictionary(keys.map {
@@ -2397,17 +2401,22 @@ final class Repository: ObservableObject {
             return candidateMap.mapValues { MetricSeriesResolution(requestedSource: preferredSource,
                 candidates: $0, points: [], hadReadErrors: true) }
         }
-        let sources = Set(candidateMap.values.flatMap { $0.map(\.source) })
-        var seriesBySource: [String: [MetricPoint]] = [:]
+        var keysBySource: [String: Set<String>] = [:]
+        for candidate in candidateMap.values.joined() {
+            keysBySource[candidate.source, default: []].insert(candidate.key)
+        }
+        var seriesBySource: [String: [String: [MetricPoint]]] = [:]
         var seriesFailed = Set<String>()
         var dailyBySource: [String: [DailyMetric]] = [:]
         var dailyFailed = Set<String>()
         let dailySources = Set(candidateMap.values.flatMap { candidates in
             candidates.filter { Self.hasDailyColumn(key: $0.key) }.map(\.source)
         })
-        for id in sources {
-            do { seriesBySource[id] = try await store.metricSeries(deviceId: id, from: from, to: to) }
-            catch { seriesBySource[id] = []; seriesFailed.insert(id) }
+        for (id, sourceKeys) in keysBySource {
+            do {
+                let rows = try await store.metricSeries(deviceId: id, keys: sourceKeys.sorted(), from: from, to: to)
+                seriesBySource[id] = Dictionary(grouping: rows, by: \.key)
+            } catch { seriesFailed.insert(id) }
         }
         for id in dailySources {
             do { dailyBySource[id] = try await store.dailyMetrics(deviceId: id, from: from, to: Self.dayAfter(to)) }
@@ -2419,7 +2428,7 @@ final class Repository: ObservableObject {
             var failed = false
             for candidate in candidates {
                 failed = failed || seriesFailed.contains(candidate.source)
-                for row in (seriesBySource[candidate.source] ?? []) where row.key == candidate.key && byDay[row.day] == nil {
+                for row in seriesBySource[candidate.source]?[candidate.key] ?? [] where byDay[row.day] == nil {
                     byDay[row.day] = ResolvedMetricPoint(day: row.day, value: row.value,
                         source: candidate.source, sourceKey: candidate.key, origin: .series)
                 }
