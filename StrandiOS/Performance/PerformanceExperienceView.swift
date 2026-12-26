@@ -134,7 +134,7 @@ struct PerformanceExperienceView: View {
         // Like the classic Today pull-to-sync: a pull asks the strap for its stored history, not just a UI reload.
         .refreshable {
             if liveHistoryReady { bleRef?.syncNow() }
-            await repo.refresh()
+            await repo.refresh(forceSnapshot: true)
         }
         .task(id: loadID) {
             liveBox.syncPerformanceContext(context)

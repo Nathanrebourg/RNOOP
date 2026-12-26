@@ -353,6 +353,71 @@ final class PerformanceSnapshotTests: XCTestCase {
         withExtendedLifetime(observer) {}
     }
 
+    /// Two handles on one database file, like the app: the screens read through the first, Bluetooth writes
+    /// through the second.
+    private func withTwoHandles(_ body: (Repository, WhoopStore) async throws -> Void) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = directory.appendingPathComponent("test.sqlite").path
+        let screens = try await WhoopStore(path: database)
+        let bluetooth = try await WhoopStore(path: database)
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(screens)
+        _ = try await screens.upsertDailyMetrics([row("2026-11-15")], deviceId: Repository.whoopSource)
+        await repo.refresh()
+        try await body(repo, bluetooth)
+    }
+
+    /// A sync refreshes twice: once when the raw samples land, once when the new scores are stored. Only the
+    /// second has anything to show, so the first must not rebuild every open screen.
+    func testBluetoothSamplesAloneDoNotRebuildTheScreensAtOnce() async throws {
+        try await withTwoHandles { repo, bluetooth in
+            let revision = repo.performanceSnapshotCache.revision
+            _ = try await bluetooth.upsertMetricSeries([.init(day: "2026-11-15", key: "raw_marker", value: 1)],
+                                                       deviceId: Repository.whoopSource)
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision, "raw samples alone must wait")
+
+            // A score stored through the app's own handle shows at once, and brings the samples with it.
+            let own = await repo.storeHandle()
+            _ = try await XCTUnwrap(own).upsertMetricSeries([.init(day: "2026-11-15", key: "hr_zones13_min", value: 25)],
+                                                            deviceId: Repository.whoopSource)
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision + 1)
+        }
+    }
+
+    /// Waiting is not forgetting: samples held back by one refresh are picked up by a later one, once.
+    func testHeldBackBluetoothSamplesAreShownByALaterRefresh() async throws {
+        try await withTwoHandles { repo, bluetooth in
+            let revision = repo.performanceSnapshotCache.revision
+            _ = try await bluetooth.upsertMetricSeries([.init(day: "2026-11-15", key: "raw_marker", value: 1)],
+                                                       deviceId: Repository.whoopSource)
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision)
+
+            repo.externalOnlyInvalidationInterval = 0      // as if the wait were over, with no new write
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision + 1)
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision + 1, "nothing new since")
+        }
+    }
+
+    /// Pulling to refresh asks for the newest data, so it never waits. It still does nothing when nothing changed.
+    func testAForcedRefreshShowsBluetoothSamplesAtOnce() async throws {
+        try await withTwoHandles { repo, bluetooth in
+            let revision = repo.performanceSnapshotCache.revision
+            await repo.refresh(forceSnapshot: true)
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision)
+            _ = try await bluetooth.upsertMetricSeries([.init(day: "2026-11-15", key: "raw_marker", value: 1)],
+                                                       deviceId: Repository.whoopSource)
+            await repo.refresh(forceSnapshot: true)
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision + 1)
+        }
+    }
+
     func testCancelledScreenStopsItsUnsharedCapture() async throws {
         let repo = Repository(deviceId: Repository.whoopSource)
         let context = PerformanceContext(day: "2026-11-15", domain: .today)!

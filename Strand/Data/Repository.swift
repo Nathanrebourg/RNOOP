@@ -955,6 +955,11 @@ final class Repository: ObservableObject {
     /// Shared only by this repository instance; revision, device, date and display preferences key it.
     let performanceSnapshotCache = PerformanceSnapshotCache()
     private var performanceStoreStamp: StoreChangeStamp?
+    /// When Bluetooth alone has written since the last check, an otherwise unchanged `refresh()` drops the
+    /// captured screens at most this often. A sync refreshes twice, once when the raw samples land and once
+    /// when the new scores are stored; without this, every open screen was rebuilt for both. A variable only
+    /// so a test can end the wait.
+    var externalOnlyInvalidationInterval: TimeInterval = 600
 
     #if DEBUG
     /// v7.7.2 regression guard: DEBUG-only tally of how many times each cached heavy load actually ran its
@@ -964,7 +969,9 @@ final class Repository: ObservableObject {
     var loadFireCounts: [String: Int] = [:]
     #endif
 
-    func refresh(days nDays: Int = 4000) async {
+    /// `forceSnapshot` is for an explicit pull to refresh: raw samples written by Bluetooth are shown at once
+    /// instead of waiting for the next score (see `externalOnlyInvalidationInterval`).
+    func refresh(days nDays: Int = 4000, forceSnapshot: Bool = false) async {
         guard let store = await ensureStore() else { return }
         refreshGen &+= 1
         let myGen = refreshGen
@@ -1045,12 +1052,11 @@ final class Repository: ObservableObject {
             && merged.importedSleep == importedSleep
             && merged.vitalRows == vitalRows
             && merged.freshness == freshness
-        let storeChanged = currentStamp == nil || currentStamp != performanceStoreStamp
-        performanceStoreStamp = currentStamp
         if unchanged {
-            if storeChanged { performanceSnapshotCache.invalidate() }
+            invalidateSnapshotsIfOwed(currentStamp, force: forceSnapshot)
             return
         }
+        performanceStoreStamp = currentStamp
 
         // One consistent publish per refresh: assign every cache, flip `loaded`, then bump `refreshSeq` so
         // the intraday-updating views reload exactly once for this real change.
@@ -1074,6 +1080,23 @@ final class Repository: ObservableObject {
         self.exploreAllCache = nil
         self.refreshSeq += 1
         self.performanceSnapshotCache.invalidate()
+    }
+
+    /// The published caches did not move, but the store may hold rows they do not carry (a metric series, raw
+    /// heart rate). Drop the captured screens when it does, except for a recent Bluetooth-only change: that
+    /// one stays owed, because the older stamp is kept, and the next refresh weighs it again.
+    private func invalidateSnapshotsIfOwed(_ stamp: StoreChangeStamp?, force: Bool) {
+        if let stamp, let shown = performanceStoreStamp, stamp.instance == shown.instance {
+            if stamp == shown { return }
+            if !force, stamp.localChanges == shown.localChanges,
+               let last = performanceSnapshotCache.lastInvalidation {
+                let waited = Date().timeIntervalSince(last)
+                // Below zero the phone's clock was set back: never hold data on a clock that moved.
+                if waited >= 0, waited < externalOnlyInvalidationInterval { return }
+            }
+        }
+        performanceStoreStamp = stamp
+        performanceSnapshotCache.invalidate()
     }
 
     /// Per-source coverage counts for the Freshness Pipeline card. Pure over the rows already read.

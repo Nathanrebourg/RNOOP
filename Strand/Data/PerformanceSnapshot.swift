@@ -60,6 +60,8 @@ final class PerformanceSnapshotCache: ObservableObject {
     typealias Loader = @MainActor (Repository, PerformanceContext, PerformanceSnapshotModel.Scope) async -> PerformanceSnapshot
     /// Separate from Repository.objectWillChange, so a no-op refresh does not redraw unrelated screens.
     @Published private(set) var revision = 0
+    /// When the captures were last dropped. Not @Published: only `Repository.refresh` reads it.
+    private(set) var lastInvalidation: Date?
 
     private struct Key: Hashable {
         let day: String
@@ -110,6 +112,7 @@ final class PerformanceSnapshotCache: ObservableObject {
         order.removeAll()
         for flight in inFlight.values { flight.task.cancel() }
         inFlight.removeAll()
+        lastInvalidation = Date()
         revision &+= 1
     }
 
