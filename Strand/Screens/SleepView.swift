@@ -2174,6 +2174,7 @@ struct SleepView: View {
     /// Internal (not private) so `SleepModel.mergeDay` (SleepModel.swift) can call it.
     static func decodeStages(_ json: String?) -> Stages? {
         guard let json, let data = json.data(using: .utf8) else { return nil }
+        guard let first = data.first(where: { ![9, 10, 13, 32].contains($0) }), first == 123 else { return nil }
         guard let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
         func val(_ key: String) -> Double {
@@ -2195,6 +2196,7 @@ struct SleepView: View {
         _ json: String?, sessionStart: Int
     ) -> (stages: Stages, intervals: [SleepInterval])? {
         guard let json, let data = json.data(using: .utf8),
+              let first = data.first(where: { ![9, 10, 13, 32].contains($0) }), first == 91,
               let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
               !arr.isEmpty else { return nil }
         var stages = Stages(awake: 0, light: 0, deep: 0, rem: 0)

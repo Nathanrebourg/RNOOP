@@ -2383,6 +2383,70 @@ final class Repository: ObservableObject {
                                       hadReadErrors: hadReadErrors)
     }
 
+    /// Resolve several keys from one exact window while reading each source partition once. Used by
+    /// PerformanceSnapshot, where many metrics share the same source and date bounds.
+    func resolvedSeries(keys: [String], source preferredSource: String, from: String,
+                        to: String) async -> [String: MetricSeriesResolution] {
+        let candidateMap = Dictionary(uniqueKeysWithValues: keys.map {
+            ($0, Self.sourceCandidates(forKey: $0, preferredSource: preferredSource,
+                                       actualWhoopSource: deviceId))
+        })
+        guard let store = await ensureStore() else {
+            return candidateMap.mapValues { MetricSeriesResolution(requestedSource: preferredSource,
+                candidates: $0, points: [], hadReadErrors: true) }
+        }
+        let sources = Set(candidateMap.values.flatMap { $0.map(\.source) })
+        var seriesBySource: [String: [MetricPoint]] = [:]
+        var seriesFailed = Set<String>()
+        var dailyBySource: [String: [DailyMetric]] = [:]
+        var dailyFailed = Set<String>()
+        let dailySources = Set(candidateMap.values.flatMap { candidates in
+            candidates.filter { Self.hasDailyColumn(key: $0.key) }.map(\.source)
+        })
+        for id in sources {
+            do { seriesBySource[id] = try await store.metricSeries(deviceId: id, from: from, to: to) }
+            catch { seriesBySource[id] = []; seriesFailed.insert(id) }
+        }
+        for id in dailySources {
+            do { dailyBySource[id] = try await store.dailyMetrics(deviceId: id, from: from, to: Self.dayAfter(to)) }
+            catch { dailyBySource[id] = []; dailyFailed.insert(id) }
+        }
+        var output: [String: MetricSeriesResolution] = [:]
+        for (key, candidates) in candidateMap {
+            var byDay: [String: ResolvedMetricPoint] = [:]
+            var failed = false
+            for candidate in candidates {
+                failed = failed || seriesFailed.contains(candidate.source)
+                for row in (seriesBySource[candidate.source] ?? []) where row.key == candidate.key && byDay[row.day] == nil {
+                    byDay[row.day] = ResolvedMetricPoint(day: row.day, value: row.value,
+                        source: candidate.source, sourceKey: candidate.key, origin: .series)
+                }
+                if Self.hasDailyColumn(key: candidate.key) {
+                    failed = failed || dailyFailed.contains(candidate.source)
+                    for row in dailyBySource[candidate.source] ?? [] where byDay[row.day] == nil {
+                        if let value = Self.dailyColumn(key: candidate.key, day: row) {
+                            byDay[row.day] = ResolvedMetricPoint(day: row.day, value: value,
+                                source: candidate.source, sourceKey: candidate.key, origin: .daily)
+                        }
+                    }
+                }
+            }
+            output[key] = MetricSeriesResolution(requestedSource: preferredSource, candidates: candidates,
+                points: byDay.values.sorted { $0.day < $1.day }, hadReadErrors: failed)
+        }
+        return output
+    }
+
+    private static func hasDailyColumn(key: String) -> Bool {
+        switch key {
+        case "recovery", "hrv", "rhr", "resting_hr", "strain", "resp_rate", "spo2", "skin_temp",
+             "sleep_total_min", "asleep_min", "sleep_efficiency", "sleep_deep_min", "deep_min",
+             "sleep_rem_min", "rem_min", "sleep_light_min", "core_min", "sleep_performance",
+             "steps", "active_kcal", "energy_kcal": return true
+        default: return false
+        }
+    }
+
     /// Resolve a displayed score back to the provider that supplied its inputs. Direct imported points
     /// already name their provider. A `-noop` point is looked up in the dedicated metric-level provenance
     /// cache; missing legacy metadata returns nil rather than falsely claiming its parent device.

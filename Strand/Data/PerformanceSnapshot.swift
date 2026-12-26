@@ -218,30 +218,36 @@ final class PerformanceSnapshotModel: ObservableObject {
         result.daily = repo.days.first { $0.day == context.day }
         let requestedKeys = scope == .trend ? [context.metric ?? "hrv"]
             : keys + (context.metric.map { keys.contains($0) ? [] : [$0] } ?? [])
-        for key in requestedKeys {
-            if Task.isCancelled { return result }
-            // VO₂ readings can be much older than the seven-day dashboard window.
-            // A trend also reads the period before it, for the "vs previous period" change and typical range.
-            let from = scope == .trend ? context.shiftedDay(by: 1 - 2 * context.windowDays)
+        // Share one store bulk read for each distinct window, then retain the per-key resolver output.
+        let groupedKeys = Dictionary(grouping: requestedKeys) { key in
+            scope == .trend ? context.shiftedDay(by: 1 - 2 * context.windowDays)
                 : (key == "vo2max" || key == "vo2max_est") ? "0000-01-01" : context.lowerBound
-            let resolved = await repo.resolvedSeries(key: key, source: Repository.whoopSource,
-                                                     from: from, to: context.day)
-            result.hadReadErrors = result.hadReadErrors || resolved.hadReadErrors
-            result.series[key] = resolved.points.compactMap { point in
-                guard point.day >= from, point.day <= context.day, let value = displayValue(point.value, key: key,
-                                                                           origin: point.origin, source: point.source) else { return nil }
-                return ResolvedMetricPoint(day: point.day, value: value, source: point.source,
-                                           sourceKey: point.sourceKey, origin: point.origin)
+        }
+        for (from, keys) in groupedKeys {
+            if Task.isCancelled { return result }
+            let resolvedByKey = await repo.resolvedSeries(keys: keys, source: Repository.whoopSource,
+                                                          from: from, to: context.day)
+            for key in keys {
+                guard let resolved = resolvedByKey[key] else { continue }
+                result.hadReadErrors = result.hadReadErrors || resolved.hadReadErrors
+                result.series[key] = resolved.points.compactMap { point in
+                    guard point.day >= from, point.day <= context.day,
+                          let value = displayValue(point.value, key: key, origin: point.origin,
+                                                   source: point.source) else { return nil }
+                    return ResolvedMetricPoint(day: point.day, value: value, source: point.source,
+                                               sourceKey: point.sourceKey, origin: point.origin)
+                }
             }
         }
         if scope == .full {
             // WHOOP compares each measurement with the last 30 days. Only real stored points count.
             let baselineFrom = context.shiftedDay(by: -30)
             let baselineTo = context.shiftedDay(by: -1)
+            let baselines = await repo.resolvedSeries(keys: baselineKeys, source: Repository.whoopSource,
+                                                      from: baselineFrom, to: baselineTo)
             for key in baselineKeys {
                 if Task.isCancelled { return result }
-                let resolved = await repo.resolvedSeries(key: key, source: Repository.whoopSource,
-                                                         from: baselineFrom, to: baselineTo)
+                guard let resolved = baselines[key] else { continue }
                 let values = resolved.points.compactMap { point -> Double? in
                     guard point.day >= baselineFrom, point.day <= baselineTo else { return nil }
                     return displayValue(point.value, key: key, origin: point.origin, source: point.source)
@@ -250,10 +256,15 @@ final class PerformanceSnapshotModel: ObservableObject {
             }
             // Apple steps and VO₂ are not WHOOP-compatible candidates in the generic resolver.
             // For oxygen, keep imported readings separate from any computed candidate.
+            let appleByWindow = [context.lowerBound: ["steps", "spo2"], "0000-01-01": ["vo2max"]]
+            var appleResolved: [String: MetricSeriesResolution] = [:]
+            for (from, keys) in appleByWindow {
+                appleResolved.merge(await repo.resolvedSeries(keys: keys, source: Repository.appleHealthSource,
+                                                              from: from, to: context.day)) { current, _ in current }
+            }
             for key in ["steps", "vo2max", "spo2"] {
-                let from = key == "vo2max" ? "0000-01-01" : context.lowerBound
-                let apple = await repo.resolvedSeries(key: key, source: Repository.appleHealthSource,
-                                                      from: from, to: context.day)
+                let apple = appleResolved[key] ?? MetricSeriesResolution(requestedSource: Repository.appleHealthSource,
+                    candidates: [], points: [], hadReadErrors: false)
                 result.hadReadErrors = result.hadReadErrors || apple.hadReadErrors
                 let primary = result.series[key] ?? []
                 if key == "spo2" {
@@ -501,12 +512,17 @@ final class PerformanceSnapshotModel: ObservableObject {
            let noon = localNoon(day), let profile = repo.strainProfile,
            let range = Calendar.current.dateInterval(of: .day, for: noon) {
             let start = Int(range.start.timeIntervalSince1970)
-            let end = min(Int(range.end.timeIntervalSince1970), Int(Date().timeIntervalSince1970))
-            let samples = await repo.hrSamples(from: start, to: end, limit: 100_000)
+            let endExclusive = min(Int(range.end.timeIntervalSince1970), Int(Date().timeIntervalSince1970))
+            let end = endExclusive - 1
+            guard end >= start else { return }
+            // The query is inclusive. One possible sample per integer second covers the full valid day
+            // window, including its first and last second, without a broad arbitrary cap.
+            let samples = await repo.hrSamples(from: start, to: end, limit: end - start + 1)
+            guard samples.contains(where: { $0.ts >= start && $0.ts <= end && (30...220).contains($0.bpm) }) else { return }
             let hrMax = profile.hrMax
-            // Up to 100 000 samples: filter and integrate off the main actor so the home screen stays smooth.
+            // Filter and integrate off the main actor so the home screen stays smooth.
             let minutes: (low: Double, high: Double)? = await Task.detached(priority: .utility) {
-                let valid = samples.filter { $0.ts >= start && $0.ts < end && (30...220).contains($0.bpm) }
+                let valid = samples.filter { $0.ts >= start && $0.ts <= end && (30...220).contains($0.bpm) }
                 guard valid.count > 1, hrMax.isFinite, hrMax > 0 else { return nil }
                 let time = HRZones.timeInZone(valid, zoneSet: HRZones.zones(maxHR: hrMax))
                 return ((1...3).reduce(0.0) { $0 + time.seconds(inZone: $1) } / 60,
