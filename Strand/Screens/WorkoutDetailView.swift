@@ -203,7 +203,14 @@ struct WorkoutDetailView: View {
             }
         }
 
-        let effort = await resolvedEffort.points.first { $0.day == workoutDay }?.value
+        var effort = await resolvedEffort.points.first { $0.day == workoutDay }?.value
+        if recordedSamples != nil {
+            // Just finished: the stored score predates this session, so it read as if the workout had added
+            // nothing. Score the day so far the way the live screen does.
+            let tracker = DayEffortTracker()
+            await tracker.refresh(repo: repo, profile: profile)
+            if let current = tracker.current { effort = current / UnitFormatter.effortScaleFactor }
+        }
         let recovery = await hrr
         await MainActor.run {
             self.dailyEffort = PerformanceContext.finite(effort)
@@ -650,10 +657,11 @@ struct WorkoutDetailView: View {
 
     // MARK: - Formatting (kept local, matching WorkoutsView's rhythm)
 
+    /// In the app's language and the device's date order: this is a title people read, not a key.
     private static let dateFmt: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "EEEE d MMM yyyy"
+        f.locale = AppLanguage.activeLocale
+        f.setLocalizedDateFormatFromTemplate("EEEEdMMMyyyy")
         return f
     }()
     /// #1821: routed through AppClock so the Clock format setting reaches this label. Was a `static

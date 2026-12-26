@@ -1781,10 +1781,11 @@ struct WorkoutsView: View {
 
     // MARK: - Formatting
 
+    /// In the app's language and the device's date order: a label people read, not a key.
     private static let dateFmt: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "d MMM yyyy"
+        f.locale = AppLanguage.activeLocale
+        f.setLocalizedDateFormatFromTemplate("dMMMyyyy")
         return f
     }()
 

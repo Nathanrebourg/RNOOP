@@ -40,6 +40,8 @@ struct LiveWorkoutView: View {
     @State private var showDeleteConfirm = false
     @State private var finishing = false
     @State private var saveFailed = false
+    /// The session ended without being saved (under a minute, or nothing recorded). Said before closing.
+    @State private var discarded = false
     @State private var finishedWorkout: AppModel.FinishedWorkout?
 
     private var zoneSet: HRZoneSet { model.profile.hrZoneSet }
@@ -58,6 +60,11 @@ struct LiveWorkoutView: View {
         }
         .alert("Workout could not be saved", isPresented: $saveFailed) {
             Button("OK", role: .cancel) {}
+        }
+        .alert("Workout not saved", isPresented: $discarded) {
+            Button("OK", role: .cancel) { onClose() }
+        } message: {
+            Text("This session was not saved: it lasted under a minute, or the strap sent no heart rate.")
         }
     }
 
@@ -108,7 +115,7 @@ struct LiveWorkoutView: View {
         }
         // If the workout ended elsewhere (process restart cleared it), close the screen.
         .onChangeCompat(of: model.activeWorkout == nil) { gone in
-            if gone && !finishing && finishedWorkout == nil && !saveFailed { onClose() }
+            if gone && !finishing && finishedWorkout == nil && !saveFailed && !discarded { onClose() }
         }
         // Arm the realtime HR stream while the in-exercise screen is up (#681). On a WHOOP 5/MG live HR
         // only flows while the puffin realtime stream is armed; previously only the Live tab armed it, so
@@ -138,8 +145,11 @@ struct LiveWorkoutView: View {
                 Task {
                     defer { finishing = false }
                     do {
+                        let wasRecording = model.activeWorkout != nil
                         if let result = try await model.endWorkout() {
                             finishedWorkout = result
+                        } else if wasRecording, model.activeWorkout == nil {
+                            discarded = true
                         } else {
                             onClose()
                         }

@@ -102,6 +102,8 @@ struct LiveView: View {
     @State private var showLiveWorkout = false
     @State private var finishedWorkout: AppModel.FinishedWorkout?
     @State private var workoutSaveFailed = false
+    /// The session ended without being saved (under a minute, or nothing recorded).
+    @State private var workoutDiscarded = false
     @State private var showStartSport = false
     @State private var confirmingEndWorkout = false
 
@@ -197,7 +199,10 @@ struct LiveView: View {
             Button("End workout", role: .destructive) {
                 Task {
                     do {
-                        finishedWorkout = try await model.endWorkout()
+                        let wasRecording = model.activeWorkout != nil
+                        let result = try await model.endWorkout()
+                        finishedWorkout = result
+                        workoutDiscarded = wasRecording && result == nil && model.activeWorkout == nil
                     } catch {
                         workoutSaveFailed = true
                     }
@@ -213,6 +218,11 @@ struct LiveView: View {
         }
         .alert("Workout could not be saved", isPresented: $workoutSaveFailed) {
             Button("OK", role: .cancel) {}
+        }
+        .alert("Workout not saved", isPresented: $workoutDiscarded) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("This session was not saved: it lasted under a minute, or the strap sent no heart rate.")
         }
     }
 
