@@ -219,6 +219,7 @@ struct PerformanceMeasureRow: View {
     /// Optional "30-day average" read-out under the value, with the direction of today vs that average.
     var baseline: String? = nil
     var direction = 0
+    var favorable: Bool? = nil
     /// Optional WHOOP-style band pill (Poor / Sufficient / Optimal).
     var badge: PerformanceBand? = nil
     /// Optional 7-day sparkline of real daily values (oldest first).
@@ -245,7 +246,11 @@ struct PerformanceMeasureRow: View {
                 if let baseline {
                     HStack(spacing: 2) {
                         if direction != 0 {
-                            Image(systemName: direction > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
+                            if let favorable {
+                                PerformanceTrendArrow(direction: direction, favorable: favorable)
+                            } else {
+                                Image(systemName: direction > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
+                            }
                         }
                         Text(baseline).monospacedDigit()
                     }

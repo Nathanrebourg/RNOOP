@@ -1,6 +1,10 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Today vs. last 30 days": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Today vs. last 30 days"}}, "fr": {"stringUnit": {"state": "translated", "value": "Aujourd’hui par rapport aux 30 derniers jours"}}}},
+    "Selected day vs. previous 30 days": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Selected day vs. previous 30 days"}}, "fr": {"stringUnit": {"state": "translated", "value": "Jour sélectionné par rapport aux 30 jours précédents"}}}},
+    "Respiratory rate · 7 days": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Respiratory rate · 7 days"}}, "fr": {"stringUnit": {"state": "translated", "value": "Fréquence respiratoire · 7 jours"}}}},
+    "Sleep performance · 7 days": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sleep performance · 7 days"}}, "fr": {"stringUnit": {"state": "translated", "value": "Performance de sommeil · 7 jours"}}}},
     "You slept %@, %@ of your need.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "You slept %@, %@ of your need."}}, "fr": {"stringUnit": {"state": "translated", "value": "Vous avez dormi %1$@, soit %2$@ de votre besoin."}}}},
     "You slept %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "You slept %@."}}, "fr": {"stringUnit": {"state": "translated", "value": "Vous avez dormi %@."}}}},
     "Recovery %@, above your 30-day average (%@).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Recovery %@, above your 30-day average (%@)."}}, "fr": {"stringUnit": {"state": "translated", "value": "Récupération de %1$@, au-dessus de votre moyenne sur 30 jours (%2$@)."}}}},

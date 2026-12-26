@@ -837,6 +837,8 @@ struct PerformanceExperienceView: View {
                 .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
             NavigationLink(value: TabRoute.sleep) { Label("Detailed sleep tools", systemImage: "moon.zzz").font(StrandFont.subhead) }
         } else if context.domain == .recovery {
+            Text(day == today ? String(localized: "Today vs. last 30 days") : String(localized: "Selected day vs. previous 30 days"))
+                .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
             PerformancePanel {
                 VStack(spacing: 0) {
                     measure("hrv", snapshot, fallback: snapshot.daily?.avgHrv)
@@ -857,6 +859,8 @@ struct PerformanceExperienceView: View {
             recoveryBars(snapshot)
             weekChart(String(localized: "HRV · 7 days"), key: "hrv", snapshot: snapshot, color: PerformanceDesign.recoveryHigh, bars: false)
             weekChart(String(localized: "Resting heart rate · 7 days"), key: "rhr", snapshot: snapshot, color: PerformanceDesign.recoveryLow, bars: false)
+            weekChart(String(localized: "Respiratory rate · 7 days"), key: "resp_rate", snapshot: snapshot, color: PerformanceDesign.recoveryHigh, bars: false)
+            weekChart(String(localized: "Sleep performance · 7 days"), key: "sleep_performance", snapshot: snapshot, color: PerformanceDesign.sleep, bars: true)
             PerformanceFullHistoryLink(key: context.domain.metricKey)
             PerformanceCoachLink(context: context)
             Text("These measurements provide context; they are not a percentage breakdown of the recovery score.")
@@ -865,15 +869,17 @@ struct PerformanceExperienceView: View {
             trendLink("rhr")
         } else {
             if day == today { effortTarget(snapshot) }
+            Text(day == today ? String(localized: "Today vs. last 30 days") : String(localized: "Selected day vs. previous 30 days"))
+                .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
             PerformancePanel {
                 VStack(spacing: 0) {
-                    measure(snapshot.value("steps") != nil ? "steps" : "steps_est", snapshot)
-                    Divider()
                     measure("hr_zones13_min", snapshot)
                     Divider()
                     measure("hr_zones45_min", snapshot)
                     Divider()
                     measure("strength_min", snapshot)
+                    Divider()
+                    measure(snapshot.value("steps") != nil ? "steps" : "steps_est", snapshot)
                 }
             }
             weekChart(String(localized: "Effort · 7 days"), key: "strain", snapshot: snapshot, color: PerformanceDesign.effort, bars: true)
@@ -1015,12 +1021,18 @@ struct PerformanceExperienceView: View {
         let value = snapshot.value(key) ?? PerformanceContext.finite(fallback)
         let baseline = snapshot.baselines[key]
         let bandKeys: Set<String> = ["sleep_performance", "hours_vs_needed_pct", "sleep_consistency", "sleep_efficiency"]
+        let change = Self.direction(value, baseline)
+        var favorable: Bool? = nil
+        if context.domain == .recovery || context.domain == .effort, change != 0, let better = metric?.higherIsBetter {
+            favorable = (change > 0) == better
+        }
         return NavigationLink(value: TabRoute.performance(PerformanceContext(day: day, domain: .trend, metric: key)!)) {
             PerformanceMeasureRow(title: PerformanceFormat.title(key), value: PerformanceFormat.value(key, value),
                                   caption: value == nil ? String(localized: "Measurement unavailable") : sourceCaption(snapshot.source(key)),
                                   symbol: metric?.icon ?? "waveform.path.ecg",
                                   baseline: baseline.map { String(localized: "30-day avg \(PerformanceFormat.value(key, $0))") },
-                                  direction: Self.direction(value, baseline),
+                                  direction: change,
+                                  favorable: favorable,
                                   badge: bandKeys.contains(key) ? PerformanceBand(percent: value) : nil)
         }.buttonStyle(.plain)
     }
