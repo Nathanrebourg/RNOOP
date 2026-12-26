@@ -281,6 +281,7 @@ final class PerformanceSnapshotModel: ObservableObject {
                                                               from: from, to: context.day)) { current, _ in current }
             }
             for key in ["steps", "vo2max", "spo2"] {
+                let from = key == "vo2max" ? "0000-01-01" : context.lowerBound
                 let apple = appleResolved[key] ?? MetricSeriesResolution(requestedSource: Repository.appleHealthSource,
                     candidates: [], points: [], hadReadErrors: false)
                 result.hadReadErrors = result.hadReadErrors || apple.hadReadErrors
