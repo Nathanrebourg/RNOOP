@@ -807,7 +807,9 @@ final class Repository: ObservableObject {
                 NSLog("WhoopStore: ensureStore FAILED opening store: \(ns.domain) code=\(ns.code): \(ns.localizedDescription)")
                 return nil
             }
-            try? await s.upsertDevice(id: deviceId, mac: nil, name: "WHOOP")
+            // Startup only needs to ensure the source row exists. A BLE registration may already
+            // have recorded its MAC/name, which an upsert with nil MAC would erase.
+            try? await s.insertDeviceIfMissing(id: deviceId, mac: nil, name: "WHOOP")
             return s
         }
         storeOpenTask = task
