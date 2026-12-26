@@ -133,4 +133,54 @@ final class ActiveWorkoutPersistenceTests: XCTestCase {
             0
         )
     }
+
+    // MARK: - the per-sample writer (encodes off the main actor)
+
+    private func longSession(_ seconds: Int) -> ActiveWorkoutPersistence.Snapshot {
+        snapshot(samples: (0..<seconds).map { sample(1_700_000_000 + $0, 120) })
+    }
+
+    @MainActor func testSamplesStoredSoonEndWithTheNewestOne() async {
+        let defaults = freshDefaults()
+        let writer = ActiveWorkoutWriter(defaults: defaults)
+        for seconds in 1...50 { writer.storeSoon(longSession(seconds)) }
+        await writer.work?.value
+        XCTAssertEqual(ActiveWorkoutPersistence.load(from: defaults), longSession(50))
+        XCTAssertNil(writer.work, "nothing left to write")
+    }
+
+    /// Ending a workout while its last sample is still being encoded must not bring the session back: the next
+    /// launch would show a finished workout as running.
+    @MainActor func testEndingTheSessionWinsOverASampleStillBeingEncoded() async {
+        let defaults = freshDefaults()
+        let writer = ActiveWorkoutWriter(defaults: defaults)
+        writer.storeNow(longSession(1))
+        writer.storeSoon(longSession(5_000))
+        let work = writer.work
+        await Task.yield()                 // let the encoding start
+        writer.storeSoon(longSession(5_001))
+        writer.clear()
+        XCTAssertNil(ActiveWorkoutPersistence.load(from: defaults))
+        await work?.value
+        XCTAssertNil(ActiveWorkoutPersistence.load(from: defaults), "a late sample revived the session")
+
+        // The writer is reusable: the next workout is stored as usual.
+        writer.storeSoon(longSession(2))
+        await writer.work?.value
+        XCTAssertEqual(ActiveWorkoutPersistence.load(from: defaults), longSession(2))
+    }
+
+    /// Pausing stores at once; an older sample that finishes encoding afterwards must not undo it.
+    @MainActor func testAPauseIsNotOverwrittenByAnOlderSample() async {
+        let defaults = freshDefaults()
+        let writer = ActiveWorkoutWriter(defaults: defaults)
+        writer.storeSoon(longSession(5_000))
+        let work = writer.work
+        await Task.yield()
+        let paused = snapshot(pausedAtSec: 1_700_000_120)
+        writer.storeNow(paused)
+        XCTAssertEqual(ActiveWorkoutPersistence.load(from: defaults), paused, "stored before returning")
+        await work?.value
+        XCTAssertEqual(ActiveWorkoutPersistence.load(from: defaults), paused)
+    }
 }

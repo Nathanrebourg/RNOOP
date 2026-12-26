@@ -110,6 +110,8 @@ final class AppModel: ObservableObject {
     /// True while the active workout is a GPS-type session (drives the End-time route persist). Mirrors
     /// Android's `ActiveWorkout.gpsEnabled`.
     private var activeWorkoutIsGps = false
+    /// Stores the running workout, so an app kill cannot lose it (#529).
+    private let activeWorkoutWriter = ActiveWorkoutWriter()
 
     /// A manual workout in progress. `samples` accumulate from the smoothed live `bpm`; `liveStrain`
     /// is recomputed as the window grows so the active card can show strain building in real time.
@@ -888,18 +890,21 @@ final class AppModel: ObservableObject {
     /// analogue of Android's `persistNonGpsWorkout`. A distance workout records a route as well, and its
     /// fixes are banked separately by `ActiveRouteStore`: keeping them out of here is what lets this stay
     /// a small per-sample write instead of rewriting a growing route on every beat.
-    private func persistActiveWorkout() {
+    ///
+    /// `perSample` encodes off the main actor (`ActiveWorkoutWriter`); start, pause, resume and end store
+    /// before returning.
+    private func persistActiveWorkout(perSample: Bool = false) {
         guard let w = activeWorkout else { return }
-        ActiveWorkoutPersistence.store(
-            ActiveWorkoutPersistence.Snapshot(
-                startSec: Int(w.start.timeIntervalSince1970),
-                sport: w.sport,
-                samples: w.samples,
-                avgHr: w.avgHr,
-                peakHr: w.peakHr,
-                liveStrain: w.liveStrain,
-                pausedAtSec: w.pausedAt.map { Int($0.timeIntervalSince1970) },
-                pausedDurationSec: Int(w.pausedDuration)))
+        let snapshot = ActiveWorkoutPersistence.Snapshot(
+            startSec: Int(w.start.timeIntervalSince1970),
+            sport: w.sport,
+            samples: w.samples,
+            avgHr: w.avgHr,
+            peakHr: w.peakHr,
+            liveStrain: w.liveStrain,
+            pausedAtSec: w.pausedAt.map { Int($0.timeIntervalSince1970) },
+            pausedDurationSec: Int(w.pausedDuration))
+        if perSample { activeWorkoutWriter.storeSoon(snapshot) } else { activeWorkoutWriter.storeNow(snapshot) }
     }
 
     /// If a manual workout was in flight when iOS killed the app, rebuild `activeWorkout` from the durable
@@ -958,7 +963,7 @@ final class AppModel: ObservableObject {
         activeWorkout = nil
         if activeWorkoutIsGps { gpsRecorder.stop() }
         activeWorkoutIsGps = false
-        ActiveWorkoutPersistence.clear()
+        activeWorkoutWriter.clear()
     }
 
     /// Finish the active workout: finalize the GPS route (#524), score the captured HR window, and save it
@@ -1107,7 +1112,7 @@ final class AppModel: ObservableObject {
                                               method: PuffinExperiment.effortMethod, sex: profile.sex) ?? 0
         activeWorkout = w
         // Re-snapshot the durable session so a kill keeps the latest accumulated HR window (#529).
-        persistActiveWorkout()
+        persistActiveWorkout(perSample: true)
     }
 
     /// Drop the smoothing window and blank the hero number so a resume / re-attach shows ","
