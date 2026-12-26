@@ -20,6 +20,8 @@ struct PerformanceSnapshot {
     var hadReadErrors = false
     /// Mean of the 30 days BEFORE the snapshot day (real stored points only, at least 4 days).
     var baselines: [String: Double] = [:]
+    /// Worked out once when a trend is captured, so redrawing the page does not recompute it.
+    var trendSummary: TrendSummary? = nil
 
     func value(_ key: String) -> Double? {
         PerformanceContext.finite(series[key]?.first(where: { $0.day == context.day })?.value)
@@ -49,10 +51,15 @@ struct PerformanceSnapshot {
 
     /// A capture depends on the date, window and metric, but not on the screen that displays it.
     func forContext(_ newContext: PerformanceContext) -> PerformanceSnapshot {
-        PerformanceSnapshot(context: newContext, daily: daily, series: series, workouts: workouts,
+        var copy = PerformanceSnapshot(context: newContext, daily: daily, series: series, workouts: workouts,
                             night: night, sleepSessions: sleepSessions, sleepWeek: sleepWeek,
                             tonightNeed: tonightNeed, vitals: vitals, stress: stress, hadReadErrors: hadReadErrors,
                             baselines: baselines)
+        if let trendSummary {
+            copy.trendSummary = newContext == context ? trendSummary
+                : TrendSummary.build(readings: series[newContext.metric ?? "hrv"] ?? [], context: newContext)
+        }
+        return copy
     }
 }
 
@@ -219,6 +226,14 @@ final class PerformanceSnapshotModel: ObservableObject {
                                "steps_est", "hr_zones13_min", "hr_zones45_min", "strength_min"]
 
     static func capture(repo: Repository, context: PerformanceContext, scope: Scope = .full) async -> PerformanceSnapshot {
+        var result = await captureData(repo: repo, context: context, scope: scope)
+        if scope == .trend, !Task.isCancelled {
+            result.trendSummary = TrendSummary.build(readings: result.series[context.metric ?? "hrv"] ?? [], context: context)
+        }
+        return result
+    }
+
+    private static func captureData(repo: Repository, context: PerformanceContext, scope: Scope) async -> PerformanceSnapshot {
         var result = PerformanceSnapshot(context: context)
         result.daily = repo.days.first { $0.day == context.day }
         var requestedKeys = scope == .trend ? [context.metric ?? "hrv"]
@@ -231,7 +246,7 @@ final class PerformanceSnapshotModel: ObservableObject {
         }
         // Share one store bulk read for each distinct window, then retain the per-key resolver output.
         let groupedKeys = Dictionary(grouping: requestedKeys) { key in
-            scope == .trend ? context.shiftedDay(by: 1 - 2 * context.windowDays)
+            scope == .trend ? TrendSummary.firstDay(for: context)
                 : (key == "vo2max" || key == "vo2max_est") ? "0000-01-01" : context.lowerBound
         }
         for (from, keys) in groupedKeys {

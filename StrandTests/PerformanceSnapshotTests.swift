@@ -367,6 +367,21 @@ final class PerformanceSnapshotTests: XCTestCase {
         XCTAssertEqual(recovery["recovery"]?.points.map(\.value), [80], "the imported row outranks the computed one")
     }
 
+    /// A week is compared with the week before it, and its typical range needs the 30 days before it as well.
+    func testAWeeksTrendLoadsTheThirtyDaysBeforeIt() async throws {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        let week = PerformanceContext(day: "2026-11-30", domain: .trend, metric: "hrv", windowDays: 7)!
+        _ = try await store.upsertMetricSeries((0...60).map { .init(day: week.shiftedDay(by: -$0), key: "hrv", value: 50) },
+                                               deviceId: Repository.whoopSource)
+        let loaded = await PerformanceSnapshotModel.capture(repo: repo, context: week, scope: .trend)
+        XCTAssertEqual(loaded.series["hrv"]?.first?.day, week.shiftedDay(by: -36))
+        let month = PerformanceContext(day: "2026-11-30", domain: .trend, metric: "hrv", windowDays: 30)!
+        let monthly = await PerformanceSnapshotModel.capture(repo: repo, context: month, scope: .trend)
+        XCTAssertEqual(monthly.series["hrv"]?.first?.day, month.shiftedDay(by: -59))
+    }
+
     func testTrendOnlyLoadKeepsStoredStressAndSelectedSkinTemperature() async throws {
         let store = try await WhoopStore.inMemory()
         let repo = Repository(deviceId: Repository.whoopSource)
