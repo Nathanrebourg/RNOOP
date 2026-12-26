@@ -219,7 +219,10 @@ final class PerformanceSnapshotModel: ObservableObject {
         var requestedKeys = scope == .trend ? [context.metric ?? "hrv"]
             : keys + (context.metric.map { keys.contains($0) ? [] : [$0] } ?? [])
         if scope == .full || context.metric == "sleep_restorative_min" {
-            requestedKeys += ["sleep_deep_min", "sleep_rem_min"]
+            requestedKeys.removeAll { $0 == "sleep_restorative_min" }
+            for stageKey in ["sleep_deep_min", "sleep_rem_min"] where !requestedKeys.contains(stageKey) {
+                requestedKeys.append(stageKey)
+            }
         }
         // Share one store bulk read for each distinct window, then retain the per-key resolver output.
         let groupedKeys = Dictionary(grouping: requestedKeys) { key in

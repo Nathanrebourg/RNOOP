@@ -2389,10 +2389,10 @@ final class Repository: ObservableObject {
     /// PerformanceSnapshot, where many metrics share the same source and date bounds.
     func resolvedSeries(keys: [String], source preferredSource: String, from: String,
                         to: String) async -> [String: MetricSeriesResolution] {
-        let candidateMap = Dictionary(uniqueKeysWithValues: keys.map {
+        let candidateMap = Dictionary(keys.map {
             ($0, Self.sourceCandidates(forKey: $0, preferredSource: preferredSource,
                                        actualWhoopSource: deviceId))
-        })
+        }, uniquingKeysWith: { first, _ in first })
         guard let store = await ensureStore() else {
             return candidateMap.mapValues { MetricSeriesResolution(requestedSource: preferredSource,
                 candidates: $0, points: [], hadReadErrors: true) }
