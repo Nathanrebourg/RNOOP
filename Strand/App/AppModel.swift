@@ -1238,6 +1238,11 @@ final class AppModel: ObservableObject {
     /// `LiveState.whoop5Detected` field the equivalent screen reads.
     var whoop5Detected: Bool { ble.isWhoop5 }
 
+    /// Whether switching the smart alarm on really arms this strap. A WHOOP 5/MG takes its firmware alarm only
+    /// with Protocol probes on (`BLEManager.armStrapAlarm`). Named once here because more than one screen says
+    /// that an alarm is set, and none of them may promise one that will not exist.
+    var strapAlarmWillArm: Bool { !(whoop5Detected && !PuffinExperiment.isEnabled) }
+
     /// Point the WHOOP scan at a specific family, then present nearby straps WITHOUT auto-connecting.
     /// `prepareForModelSwitch()` first clears any sticky bond/connection so the engine is idle, then
     /// `connect(model:)` selects the family + installs its framing (it sets the engine's private

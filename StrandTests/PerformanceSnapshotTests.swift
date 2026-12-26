@@ -274,6 +274,55 @@ final class PerformanceSnapshotTests: XCTestCase {
         XCTAssertTrue(snapshot.workouts.isEmpty)
     }
 
+    /// A fully asleep night that ends at 07:00 on `day`.
+    private func night(_ day: String, hours: Double) throws -> CachedSleepSession {
+        let wake = Int(try XCTUnwrap(PerformanceSnapshotModel.localNoon(day)).timeIntervalSince1970) - 5 * 3_600
+        return CachedSleepSession(startTs: wake - Int(hours * 3_600), endTs: wake, efficiency: 1, restingHr: nil,
+                                  avgHrv: nil, stagesJSON: "{\"light\":\(hours * 60),\"deep\":0,\"rem\":0,\"awake\":0}")
+    }
+
+    private func snapshot(_ day: String, nights: [CachedSleepSession]) async throws -> PerformanceSnapshot {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        _ = try await store.upsertSleepSessions(nights, deviceId: Repository.whoopSource + "-noop")
+        return await PerformanceSnapshotModel.capture(repo: repo, context: PerformanceContext(day: day, domain: .today)!)
+    }
+
+    /// Eight hours needed, no debt, then only five slept: tonight asks for eight hours plus the debt that night
+    /// left (0.55 × 180 min), while last night's own need stays eight hours.
+    func testTonightsNeedStartsFromTheDebtLastNightLeft() async throws {
+        let nights = try (8...14).map { try night(String(format: "2026-11-%02d", $0), hours: 8) }
+            + [try night("2026-11-15", hours: 5)]
+        let snapshot = try await snapshot("2026-11-15", nights: nights)
+        let tonight = try XCTUnwrap(snapshot.tonightNeed)
+        XCTAssertEqual(tonight.baseMinutes, 480, accuracy: 0.001)
+        XCTAssertEqual(tonight.debtMinutes, 99, accuracy: 0.001)
+        XCTAssertEqual(tonight.totalMinutes, 579, accuracy: 0.001)
+        XCTAssertTrue(tonight.includesLastNight)
+        XCTAssertEqual(try XCTUnwrap(snapshot.value("sleep_need_min")), 480, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(snapshot.value("sleep_debt_min")), tonight.debtMinutes, accuracy: 0.001,
+                       "the card and the sleep page must name the same debt")
+        // The cache hands out copies through `forContext`; a field it forgets is silently always empty.
+        XCTAssertEqual(snapshot.forContext(PerformanceContext(day: "2026-11-15", domain: .sleep)!).tonightNeed, tonight)
+    }
+
+    func testTonightsNeedSaysWhenLastNightIsNotRecordedYet() async throws {
+        let nights = try (8...13).map { try night(String(format: "2026-11-%02d", $0), hours: 8) }
+            + [try night("2026-11-14", hours: 5)]
+        let snapshot = try await snapshot("2026-11-15", nights: nights)
+        let tonight = try XCTUnwrap(snapshot.tonightNeed)
+        XCTAssertFalse(tonight.includesLastNight)
+        XCTAssertEqual(tonight.debtMinutes, 99, accuracy: 0.001)
+    }
+
+    func testTonightsNeedIsUnknownBelowSevenRecordedNights() async throws {
+        let nights = try (9...15).map { try night(String(format: "2026-11-%02d", $0), hours: 8) }
+        let snapshot = try await snapshot("2026-11-15", nights: nights)
+        XCTAssertNil(snapshot.tonightNeed, "six nights before today are not enough to know the base need")
+        XCTAssertNotNil(snapshot.value("sleep_total_min"))
+    }
+
     /// The bulk resolver reads several metrics at once; the single one stays the reference. Same sources, same
     /// precedence, same points, whichever way a screen asks.
     func testBulkResolverMatchesTheSingleKeyResolver() async throws {

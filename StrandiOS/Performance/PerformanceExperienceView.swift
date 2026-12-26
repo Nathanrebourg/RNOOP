@@ -414,7 +414,7 @@ struct PerformanceExperienceView: View {
             NavigationLink(value: TabRoute.workouts) { Label("All activities", systemImage: "figure.run").font(StrandFont.subhead) }
             activityList(snapshot, includeSleep: true)
             if day == today {
-                tonightSleep(snapshot)
+                TonightSleepCard(day: day, need: snapshot.tonightNeed) { routerRef?.openAlarms() }
                 JournalReminderCard(showsBehaviorInsights: true)
                 weeklyPlan(snapshot)
                 dashboard(snapshot)
@@ -587,56 +587,6 @@ struct PerformanceExperienceView: View {
         formatter.locale = AppClock.activeLocale
         let summary = formatter.string(from: facts) ?? facts.joined(separator: ", ")
         return String(localized: "Recorded for this day: \(summary).")
-    }
-
-    private func tonightSleep(_ snapshot: PerformanceSnapshot) -> some View {
-        let calendar = Calendar.current
-        let now = Date()
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
-        let weekday = calendar.component(.weekday, from: tomorrow)
-        let wake = WindDownNudge.wakeMinutes(forWeekday: weekday)
-        let need = snapshot.recommendedSleepNeed.flatMap { $0 > 0 && $0 <= 1440 ? Int($0.rounded()) : nil }
-        let bedtime = need.map { (wake - $0 + 1440) % 1440 }
-        return PerformancePanel {
-            VStack(alignment: .leading, spacing: NoopMetrics.space3) {
-                Label("Tonight’s sleep", systemImage: "moon").font(StrandFont.headline)
-                HStack(alignment: .top, spacing: NoopMetrics.space4) {
-                    sleepTime(String(localized: "Suggested bedtime"), time: bedtime.map(clockMinute))
-                    sleepTime(String(localized: "Wake time"), time: clockMinute(wake))
-                }
-                if bedtime == nil {
-                    Text("Sleep need is unavailable.")
-                        .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
-                } else if let need {
-                    let needText = PerformanceFormat.duration(Double(need))
-                    Text("Sleep need tonight: \(needText)")
-                        .font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
-                    if let debt = snapshot.value("sleep_debt_min"), debt >= 1 {
-                        let debtText = PerformanceFormat.duration(debt)
-                        Text("Includes recovering a sleep debt of \(debtText).")
-                            .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
-                    }
-                }
-                Button { routerRef?.openAlarms() } label: {
-                    Label("Set or edit alarm", systemImage: "alarm")
-                }.font(StrandFont.subhead)
-            }
-        }
-    }
-
-    private func sleepTime(_ title: String, time: String?) -> some View {
-        VStack(alignment: .leading, spacing: NoopMetrics.space1) {
-            Text(title).font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
-            Text(time ?? "—").font(StrandFont.title2).monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func clockMinute(_ minute: Int) -> String {
-        let clock = AppClock.hourMinuteFormatter()
-        let date = Calendar.current.date(from: DateComponents(year: 2001, month: 1, day: 1,
-                                                              hour: minute / 60, minute: minute % 60))
-        return date.map { clock.string(from: $0) } ?? "—"
     }
 
     /// One real daily value per day key for the plan week (steps: Apple/strap merged, then strap estimate).

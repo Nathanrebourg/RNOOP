@@ -1,6 +1,14 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Last night is not counted yet.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Last night is not counted yet."}}, "fr": {"stringUnit": {"state": "translated", "value": "La nuit dernière n’est pas encore prise en compte."}}}},
+    "Base need %@": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Base need %@"}}, "fr": {"stringUnit": {"state": "translated", "value": "Besoin de base %@"}}}},
+    "Sleep debt to recover %@": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sleep debt to recover %@"}}, "fr": {"stringUnit": {"state": "translated", "value": "Dette de sommeil à récupérer %@"}}}},
+    "Alarm set": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Alarm set"}}, "fr": {"stringUnit": {"state": "translated", "value": "Alarme réglée"}}}},
+    "Time saved, strap not armed": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Time saved, strap not armed"}}, "fr": {"stringUnit": {"state": "translated", "value": "Heure enregistrée, bracelet non armé"}}}},
+    "Your chosen time": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Your chosen time"}}, "fr": {"stringUnit": {"state": "translated", "value": "Heure que vous avez choisie"}}}},
+    "Set your wake time to get a suggested bedtime.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Set your wake time to get a suggested bedtime."}}, "fr": {"stringUnit": {"state": "translated", "value": "Réglez votre heure de réveil pour obtenir un coucher conseillé."}}}},
+    "NROOP needs %lld recorded nights to know your sleep need.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "NROOP needs %lld recorded nights to know your sleep need."}}, "fr": {"stringUnit": {"state": "translated", "value": "NROOP a besoin de %lld nuits enregistrées pour connaître votre besoin de sommeil."}}}},
     "Apple Intelligence (on iPhone)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Apple Intelligence (on iPhone)"}}, "fr": {"stringUnit": {"state": "translated", "value": "IA Apple (sur l’iPhone)"}}}},
     "Available on this iPhone \u2014 runs fully offline with no API key.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Available on this iPhone — runs fully offline with no API key."}}, "fr": {"stringUnit": {"state": "translated", "value": "Disponible sur cet iPhone — fonctionne entièrement hors ligne, sans clé API."}}}},
     "This device does not support Apple Intelligence.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This device does not support Apple Intelligence."}}, "fr": {"stringUnit": {"state": "translated", "value": "Votre appareil n’est pas compatible avec Apple Intelligence."}}}},

@@ -12,7 +12,9 @@ struct PerformanceSnapshot {
     var night: Night?
     var sleepSessions: [CachedSleepSession] = []
     var sleepWeek: [SleepScheduleDay] = []
-    var recommendedSleepNeed: Double?
+    /// Tonight's need, nil until enough nights are recorded. Not `sleep_need_min`, which is the need of the night
+    /// that ENDED on this day.
+    var tonightNeed: TonightSleepNeed?
     var vitals: [BodyVitalReading] = []
     var stress: Double?
     var hadReadErrors = false
@@ -49,7 +51,7 @@ struct PerformanceSnapshot {
     func forContext(_ newContext: PerformanceContext) -> PerformanceSnapshot {
         PerformanceSnapshot(context: newContext, daily: daily, series: series, workouts: workouts,
                             night: night, sleepSessions: sleepSessions, sleepWeek: sleepWeek,
-                            recommendedSleepNeed: recommendedSleepNeed, vitals: vitals, stress: stress, hadReadErrors: hadReadErrors,
+                            tonightNeed: tonightNeed, vitals: vitals, stress: stress, hadReadErrors: hadReadErrors,
                             baselines: baselines)
     }
 }
@@ -504,13 +506,9 @@ final class PerformanceSnapshotModel: ObservableObject {
             return minutes > 0 ? minutes / 60 : nil
         }
         let baseNeed = AnalyticsEngine.Rest.personalizedNeedHours(nightlyHours: recordedHours, age: nil)
-        result.recommendedSleepNeed = result.value("sleep_need_min")
         if result.value("sleep_total_min") != nil || !recordedHours.isEmpty {
             let priorDebt = SleepDebt.ledger(series: prior, needHours: baseNeed).magnitudeMin
             addFallback(baseNeed * 60 + priorDebt, key: "sleep_need_min", to: &result)
-            if recordedHours.count >= AnalyticsEngine.Rest.minNeedNights {
-                result.recommendedSleepNeed = result.value("sleep_need_min")
-            }
         }
         if let asleep = result.value("sleep_total_min"), let need = result.value("sleep_need_min"), need > 0 {
             let ratio = asleep / need * 100
@@ -521,9 +519,15 @@ final class PerformanceSnapshotModel: ObservableObject {
                 addFallback(min(100, ratio), key: "sleep_performance", to: &result)
             }
         }
-        if history.last?.day == day, history.last?.totalSleepMin != nil {
-            addFallback(SleepDebt.ledger(series: history, needHours: baseNeed).magnitudeMin,
-                        key: "sleep_debt_min", to: &result)
+        let includesLastNight = history.last?.day == day && history.last?.totalSleepMin != nil
+        let currentDebt = SleepDebt.ledger(series: history, needHours: baseNeed).magnitudeMin
+        if includesLastNight { addFallback(currentDebt, key: "sleep_debt_min", to: &result) }
+        if recordedHours.count >= AnalyticsEngine.Rest.minNeedNights {
+            // The day's own debt when there is one: an imported figure is what the sleep page shows, and the
+            // card must not name another.
+            let debt = includesLastNight ? result.value("sleep_debt_min") ?? currentDebt : currentDebt
+            result.tonightNeed = TonightSleepNeed(baseMinutes: baseNeed * 60, debtMinutes: max(0, debt),
+                                                  includesLastNight: includesLastNight)
         }
         if nighttime.last.map({ Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) }) == day {
             addFallback(SleepModel.consistencySeries(days: [], sleeps: Array(nighttime.suffix(14)),
