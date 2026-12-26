@@ -35,7 +35,7 @@ extension PerformanceContext.Domain {
 enum PerformanceFormat {
     static func number(_ value: Double?, decimals: Int = 0) -> String {
         guard let value = PerformanceContext.finite(value) else { return "—" }
-        return value.formatted(.number.precision(.fractionLength(decimals)).locale(AppLanguage.activeLocale))
+        return value.formatted(.number.precision(.fractionLength(decimals)).locale(AppClock.activeLocale))
     }
     static func duration(_ value: Double?) -> String {
         guard let value = PerformanceContext.finite(value), value >= 0 else { return "—" }
@@ -44,10 +44,10 @@ enum PerformanceFormat {
     }
     static func date(_ day: String) -> String {
         guard let date = PerformanceSnapshotModel.localNoon(day) else { return day }
-        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(AppLanguage.activeLocale))
+        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(AppClock.activeLocale))
     }
     static func clock(_ timestamp: Int) -> String {
-        Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(.dateTime.hour().minute().locale(AppLanguage.activeLocale))
+        Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(.dateTime.hour().minute().locale(AppClock.activeLocale))
     }
     static var effortScale: EffortScale { UnitPrefs.resolveEffortScale(UserDefaults.standard.string(forKey: UnitPrefs.effortScaleKey) ?? "") }
     static func effort(_ value: Double?) -> String {
@@ -474,7 +474,7 @@ struct UnscoredReasonLabel: View {
         } else if !live.connected {
             return String(localized: "Strap not connected: last night is not synced yet.")
         } else if let last = live.lastSyncedAt {
-            let time = Date(timeIntervalSince1970: last).formatted(.dateTime.hour().minute().locale(AppLanguage.activeLocale))
+            let time = Date(timeIntervalSince1970: last).formatted(.dateTime.hour().minute().locale(AppClock.activeLocale))
             return String(localized: "No sleep detected for last night (last strap sync \(time)).")
         }
         return String(localized: "Last night is not synced yet.")

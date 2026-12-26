@@ -100,7 +100,8 @@ struct PerformanceHostedCards: View {
             sleepLoading = false
             return
         }
-        if loadedID == targetID && sleepModel != nil { return }
+        // Nil is an answer too (not enough nights yet): do not read the whole history again for it.
+        if loadedID == targetID { return }
         sleepLoading = true
         let sessions = await repo.allSleepSessions().filter {
             Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) <= day

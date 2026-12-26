@@ -49,7 +49,8 @@ struct PerformanceExperienceView: View {
     /// the new readings arrive, and another night never shows them.
     @State private var nightHRKey = ""
     @State private var showManualWorkout = false
-    @State private var planWorkouts: [WorkoutRow] = []
+    /// The plan week, prepared when its data changes (not in body). Workouts are missing until `planReady`.
+    @State private var planRows: [WeeklyPlanDay] = []
     @State private var planReady = false
     @State private var stressTimeline: [DaytimeStress.HourPoint] = []
     /// Display-only 24 h stress points (includes night), used for the Home stress chart.
@@ -237,13 +238,16 @@ struct PerformanceExperienceView: View {
             dayPoints = sorted.filter { $0.bpm.isFinite && $0.bpm > 0 }
                 .map { TimelinePoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), bpm: $0.bpm) }
         }
-        .task(id: "plan|\(repo.deviceId)|\(repo.refreshSeq)|\(today)|\(context.domain.rawValue)") {
+        // Keyed on the CALENDAR day: the plan week turns at midnight, not at Today's 04:00 rollover.
+        .task(id: "plan|\(repo.deviceId)|\(repo.refreshSeq)|\(Repository.localDayKey(Date()))|\(context.domain.rawValue)") {
             guard context.domain == .today else { return }
             let scopeKey = "\(repo.deviceId)|\(today)"
             if liveBox.lastPlanKey != scopeKey { planReady = false; liveBox.lastPlanKey = scopeKey }
-            let rows = await repo.workoutRows(days: 8)
+            if !planReady { planRows = WeeklyPlanSource.rows(days: Array(repo.days.suffix(14)), workouts: [], now: Date()) }
+            let workouts = await repo.workoutRows(days: 8)
             guard !Task.isCancelled else { return }
-            planWorkouts = rows
+            let rows = WeeklyPlanSource.rows(days: Array(repo.days.suffix(14)), workouts: workouts, now: Date())
+            if planRows != rows { planRows = rows }
             if !planReady { planReady = true }
         }
         .task(id: "hydration|\(repo.deviceId)|\(repo.hydrationSeq)|\(hydrationEnabled)|\(profile.sex)|\(day)|\(dataRevision)|\(dashboardCardsRaw)") {
@@ -507,7 +511,7 @@ struct PerformanceExperienceView: View {
     private func carriedDayLabel(_ key: String) -> String {
         if key == context.shiftedDay(by: -1) { return String(localized: "Yesterday") }
         guard let date = PerformanceContext.date(key) else { return key }
-        return date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(AppLanguage.activeLocale))
+        return date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(AppClock.activeLocale))
     }
 
     /// Effort target on the stored 0–100 axis for the ring marker (whoop scale, today only).
@@ -580,7 +584,7 @@ struct PerformanceExperienceView: View {
         }
         guard !facts.isEmpty else { return String(localized: "No daily scores or workouts available yet.") }
         let formatter = ListFormatter()
-        formatter.locale = AppLanguage.activeLocale
+        formatter.locale = AppClock.activeLocale
         let summary = formatter.string(from: facts) ?? facts.joined(separator: ", ")
         return String(localized: "Recorded for this day: \(summary).")
     }
@@ -645,7 +649,7 @@ struct PerformanceExperienceView: View {
 
     private func weeklyPlan(_ snapshot: PerformanceSnapshot) -> some View {
         let goals = WeeklyPlanGoals(sleepMinutes: planSleepMinutes, sleepNights: planSleepNights, workoutDays: planWorkoutDays)
-        let rows = WeeklyPlanSource.rows(days: Array(repo.days.suffix(14)), workouts: planReady ? planWorkouts : [], now: Date())
+        let rows = planRows
         let progress = WeeklyPlanEngine.progress(rows: rows, goals: goals)
         let observed = rows.filter { !$0.isFuture }
         let stepDays = planDailySteps > 0 ? observed.filter {
@@ -663,7 +667,7 @@ struct PerformanceExperienceView: View {
             PerformancePanel {
                 VStack(alignment: .leading, spacing: NoopMetrics.space3) {
                     HStack { Text(String(localized: "My plan")).font(StrandFont.headline); Spacer(); Image(systemName: "pencil") }
-                    if let percent {
+                    if let percent, !rows.isEmpty {
                         HStack(alignment: .firstTextBaseline) {
                             Text(verbatim: "\(percent) %").font(StrandFont.title2).monospacedDigit()
                             Text("accomplished").font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
@@ -1298,7 +1302,7 @@ struct PerformanceExperienceView: View {
     }
 
     private func sleepPerformanceBar(_ date: Date, score: Double?) -> some View {
-        let weekday = date.formatted(.dateTime.weekday(.abbreviated).locale(AppLanguage.activeLocale))
+        let weekday = date.formatted(.dateTime.weekday(.abbreviated).locale(AppClock.activeLocale))
         let value = score.map { ($0 / 100).formatted(.percent.precision(.fractionLength(0))) }
         return VStack(spacing: NoopMetrics.space1) {
             Text(value ?? "—").font(StrandFont.footnote).lineLimit(1).minimumScaleFactor(0.7)
@@ -1316,7 +1320,7 @@ struct PerformanceExperienceView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(date.formatted(.dateTime.weekday(.wide).locale(AppLanguage.activeLocale)))
+        .accessibilityLabel(date.formatted(.dateTime.weekday(.wide).locale(AppClock.activeLocale)))
         .accessibilityValue(value ?? String(localized: "No measurement"))
     }
 
@@ -1781,7 +1785,14 @@ struct PerformanceWorkoutRouteView: View {
             else if loaded { Text("This recorded activity is unavailable.").font(StrandFont.body).padding(NoopMetrics.space4) }
             else { ProgressView() }
         }.task {
-            row = await repo.workoutRows(days: 4000).first { $0.startTs == start && $0.source == source }
+            // The activity's own days first: merging the whole history to find one row is what made this slow.
+            let day = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(start)))
+            let near = PerformanceSnapshotModel.workoutLookbackDays(day: day, now: Date())
+            var found = await repo.workoutRows(days: near).first { $0.startTs == start && $0.source == source }
+            if found == nil, near < 4000 {
+                found = await repo.workoutRows(days: 4000).first { $0.startTs == start && $0.source == source }
+            }
+            row = found
             if let row { router.performanceContext = PerformanceContext(day: Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs))), domain: .activities) }
             loaded = true
         }
