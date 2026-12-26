@@ -85,10 +85,16 @@ struct StageDetailView: View {
                 let chartStyle = SleepChartStyle.resolve(sleepChartStyleRaw)
                 switch chartStyle {
                 case .classic:
+                    // `SleepStageTimeline` is iOS-only (it draws with the iOS performance tokens), so macOS
+                    // keeps the shared per-stage rows.
+                    #if os(iOS)
                     NoopCard(tint: StrandPalette.restColor) {
                         SleepStageTimeline(night: night, intervals: night.realSegments ?? [],
                                            heartRate: nightHR, days: repo.days)
                     }
+                    #else
+                    stageTimelineCard(s, subtitle: subtitle, intervals: intervals, night: night)
+                    #endif
                 case .filled, .garminFilled, .ribbon:
                     steppedHypnogramCard(s, subtitle: subtitle, intervals: intervals, style: chartStyle)
                 }
