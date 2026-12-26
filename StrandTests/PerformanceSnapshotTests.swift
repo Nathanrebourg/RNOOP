@@ -24,6 +24,61 @@ final class PerformanceSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.stress, 2.7)
     }
 
+    func testHomeReadsStoredNightlyDeviationAndDailyAppleFallbacksWithoutFutureValues() async throws {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        let day = "2026-11-15"
+        let night = row(day)
+        repo.days = [night]
+        _ = try await store.upsertDailyMetrics([night], deviceId: Repository.whoopSource + "-noop")
+        _ = try await store.upsertAppleDaily([
+            AppleDaily(day: day, steps: 4300, activeKcal: 230, basalKcal: nil, vo2max: 42,
+                       avgHr: nil, maxHr: nil, walkingHr: nil, weightKg: nil),
+            AppleDaily(day: "2026-11-16", steps: 9999, activeKcal: 900, basalKcal: nil, vo2max: 70,
+                       avgHr: nil, maxHr: nil, walkingHr: nil, weightKg: nil)
+        ], deviceId: Repository.appleHealthSource)
+        _ = try await store.upsertMetricSeries([.init(day: "2026-10-01", key: "vo2max_est", value: 38)],
+                                               deviceId: Repository.whoopSource + "-noop")
+
+        let context = try XCTUnwrap(PerformanceContext(day: day, domain: .today))
+        let snapshot = await PerformanceSnapshotModel.capture(repo: repo, context: context)
+        XCTAssertEqual(snapshot.value("skin_temp_delta"), 0.2)
+        XCTAssertEqual(snapshot.value("resp_rate"), 15.2)
+        XCTAssertEqual(snapshot.value("steps"), 4300)
+        XCTAssertEqual(snapshot.value("active_kcal"), 230)
+        XCTAssertEqual(snapshot.value("vo2max"), 42)
+        XCTAssertEqual(snapshot.series["vo2max_est"]?.last?.value, 38)
+        XCTAssertFalse(snapshot.series.values.flatMap { $0 }.contains { $0.day > day })
+    }
+
+    func testAbsoluteSkinTemperatureIsNeverPresentedAsDeviation() async throws {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        let day = "2026-11-15"
+        let imported = DailyMetric(day: day, totalSleepMin: nil, efficiency: nil, deepMin: nil,
+                                   remMin: nil, lightMin: nil, disturbances: nil, restingHr: nil,
+                                   avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil,
+                                   skinTempDevC: 34.1)
+        repo.days = [imported]
+        _ = try await store.upsertDailyMetrics([imported], deviceId: Repository.whoopSource)
+        let snapshot = await PerformanceSnapshotModel.capture(repo: repo,
+            context: PerformanceContext(day: day, domain: .today)!)
+        XCTAssertNil(snapshot.value("skin_temp_delta"))
+    }
+
+    func testEmptyHomeMeasurementsStayUnavailable() async throws {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        let snapshot = await PerformanceSnapshotModel.capture(repo: repo,
+            context: PerformanceContext(day: "2026-11-15", domain: .today)!)
+        for key in ["skin_temp_delta", "resp_rate", "steps", "active_kcal", "vo2max", "vo2max_est"] {
+            XCTAssertTrue((snapshot.series[key] ?? []).isEmpty, "\(key) must remain unavailable")
+        }
+    }
+
     func testHealthAliasesAndRequestedMetricReachTheDatedSeries() async throws {
         let store = try await WhoopStore.inMemory()
         let repo = Repository(deviceId: Repository.whoopSource)
@@ -47,6 +102,23 @@ final class PerformanceSnapshotTests: XCTestCase {
         let snapshot = await PerformanceSnapshotModel.capture(repo: repo, context: PerformanceContext(day: "2026-11-15", domain: .health)!)
         XCTAssertFalse(snapshot.vitals.contains { $0.key == "spo2raw" })
         XCTAssertLessThanOrEqual(snapshot.availableVitals.count, 5)
+    }
+
+    func testImportedOxygenRemainsAvailableWhenAComputedCandidateExists() async throws {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        let day = "2026-11-15"
+        _ = try await store.upsertMetricSeries([.init(day: day, key: "spo2", value: 98)],
+                                               deviceId: Repository.whoopSource + "-noop")
+        _ = try await store.upsertMetricSeries([.init(day: day, key: "spo2", value: 97)],
+                                               deviceId: Repository.appleHealthSource)
+        let snapshot = await PerformanceSnapshotModel.capture(repo: repo,
+            context: PerformanceContext(day: day, domain: .health)!)
+        let imported = PerformanceHomeData.importedOxygen(snapshot.series["spo2_imported"] ?? [], on: day)
+        XCTAssertEqual(imported?.value, 97)
+        XCTAssertEqual(imported?.source, Repository.appleHealthSource)
+        XCTAssertFalse(snapshot.vitals.contains { $0.key == "spo2" || $0.key == "spo2raw" })
     }
 
     func testSameDayAcrossScreensReusesSnapshotUntilRepositoryRefreshes() async throws {
@@ -202,6 +274,114 @@ final class PerformanceSnapshotTests: XCTestCase {
         XCTAssertTrue(snapshot.workouts.isEmpty)
     }
 
+    /// A fully asleep night that ends at 07:00 on `day`.
+    private func night(_ day: String, hours: Double) throws -> CachedSleepSession {
+        let wake = Int(try XCTUnwrap(PerformanceSnapshotModel.localNoon(day)).timeIntervalSince1970) - 5 * 3_600
+        return CachedSleepSession(startTs: wake - Int(hours * 3_600), endTs: wake, efficiency: 1, restingHr: nil,
+                                  avgHrv: nil, stagesJSON: "{\"light\":\(hours * 60),\"deep\":0,\"rem\":0,\"awake\":0}")
+    }
+
+    private func snapshot(_ day: String, nights: [CachedSleepSession]) async throws -> PerformanceSnapshot {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        _ = try await store.upsertSleepSessions(nights, deviceId: Repository.whoopSource + "-noop")
+        return await PerformanceSnapshotModel.capture(repo: repo, context: PerformanceContext(day: day, domain: .today)!)
+    }
+
+    /// Eight hours needed, no debt, then only five slept: tonight asks for eight hours plus the debt that night
+    /// left (0.55 × 180 min), while last night's own need stays eight hours.
+    func testTonightsNeedStartsFromTheDebtLastNightLeft() async throws {
+        let nights = try (8...14).map { try night(String(format: "2026-11-%02d", $0), hours: 8) }
+            + [try night("2026-11-15", hours: 5)]
+        let snapshot = try await snapshot("2026-11-15", nights: nights)
+        let tonight = try XCTUnwrap(snapshot.tonightNeed)
+        XCTAssertEqual(tonight.baseMinutes, 480, accuracy: 0.001)
+        XCTAssertEqual(tonight.debtMinutes, 99, accuracy: 0.001)
+        XCTAssertEqual(tonight.totalMinutes, 579, accuracy: 0.001)
+        XCTAssertTrue(tonight.includesLastNight)
+        XCTAssertEqual(try XCTUnwrap(snapshot.value("sleep_need_min")), 480, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(snapshot.value("sleep_debt_min")), tonight.debtMinutes, accuracy: 0.001,
+                       "the card and the sleep page must name the same debt")
+        // The cache hands out copies through `forContext`; a field it forgets is silently always empty.
+        XCTAssertEqual(snapshot.forContext(PerformanceContext(day: "2026-11-15", domain: .sleep)!).tonightNeed, tonight)
+    }
+
+    func testTonightsNeedSaysWhenLastNightIsNotRecordedYet() async throws {
+        let nights = try (8...13).map { try night(String(format: "2026-11-%02d", $0), hours: 8) }
+            + [try night("2026-11-14", hours: 5)]
+        let snapshot = try await snapshot("2026-11-15", nights: nights)
+        let tonight = try XCTUnwrap(snapshot.tonightNeed)
+        XCTAssertFalse(tonight.includesLastNight)
+        XCTAssertEqual(tonight.debtMinutes, 99, accuracy: 0.001)
+    }
+
+    func testTonightsNeedIsUnknownBelowSevenRecordedNights() async throws {
+        let nights = try (9...15).map { try night(String(format: "2026-11-%02d", $0), hours: 8) }
+        let snapshot = try await snapshot("2026-11-15", nights: nights)
+        XCTAssertNil(snapshot.tonightNeed, "six nights before today are not enough to know the base need")
+        XCTAssertNotNil(snapshot.value("sleep_total_min"))
+    }
+
+    /// The bulk resolver reads several metrics at once; the single one stays the reference. Same sources, same
+    /// precedence, same points, whichever way a screen asks.
+    func testBulkResolverMatchesTheSingleKeyResolver() async throws {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        let computed = Repository.whoopSource + "-noop"
+        _ = try await store.upsertDailyMetrics([row("2026-11-12"), row("2026-11-14", recovery: 41)],
+                                               deviceId: computed)
+        _ = try await store.upsertDailyMetrics([row("2026-11-14", recovery: 80)], deviceId: Repository.whoopSource)
+        _ = try await store.upsertMetricSeries([
+            .init(day: "2026-11-13", key: "hrv", value: 61), .init(day: "2026-11-14", key: "hrv", value: 62),
+            .init(day: "2026-10-01", key: "vo2max_est", value: 38), .init(day: "2026-11-14", key: "vo2max_est", value: 39),
+            .init(day: "2026-11-14", key: "unrelated", value: 1)
+        ], deviceId: computed)
+        _ = try await store.upsertMetricSeries([
+            .init(day: "2026-11-13", key: "hrv", value: 70), .init(day: "2026-11-10", key: "vo2max", value: 45)
+        ], deviceId: Repository.whoopSource)
+        _ = try await store.upsertMetricSeries([
+            .init(day: "2026-11-11", key: "vo2max", value: 47), .init(day: "2026-11-09", key: "hrv", value: 50),
+            .init(day: "2026-11-14", key: "steps", value: 9000)
+        ], deviceId: Repository.appleHealthSource)
+
+        for (source, keys) in [(Repository.whoopSource, ["hrv", "recovery", "strain", "vo2max", "vo2max_est", "steps_est"]),
+                               (Repository.whoopSource, ["vo2max"]), (Repository.appleHealthSource, ["steps", "vo2max", "hrv"])] {
+            for from in ["0000-01-01", "2026-11-13"] {
+                let bulk = await repo.resolvedSeries(keys: keys, source: source, from: from, to: "2026-11-14")
+                XCTAssertEqual(Set(bulk.keys), Set(keys))
+                for key in keys {
+                    let single = await repo.resolvedSeries(key: key, source: source, from: from, to: "2026-11-14")
+                    let many = try XCTUnwrap(bulk[key])
+                    XCTAssertEqual(many.points.map(\.day), single.points.map(\.day), "\(key) from \(from)")
+                    XCTAssertEqual(many.points.map(\.value), single.points.map(\.value), "\(key) from \(from)")
+                    XCTAssertEqual(many.points.map(\.source), single.points.map(\.source), "\(key) from \(from)")
+                    XCTAssertEqual(many.points.map(\.origin), single.points.map(\.origin), "\(key) from \(from)")
+                    XCTAssertEqual(many.hadReadErrors, single.hadReadErrors)
+                }
+            }
+        }
+        let recovery = await repo.resolvedSeries(keys: ["recovery"], source: Repository.whoopSource,
+                                                 from: "2026-11-14", to: "2026-11-14")
+        XCTAssertEqual(recovery["recovery"]?.points.map(\.value), [80], "the imported row outranks the computed one")
+    }
+
+    /// A week is compared with the week before it, and its typical range needs the 30 days before it as well.
+    func testAWeeksTrendLoadsTheThirtyDaysBeforeIt() async throws {
+        let store = try await WhoopStore.inMemory()
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(store)
+        let week = PerformanceContext(day: "2026-11-30", domain: .trend, metric: "hrv", windowDays: 7)!
+        _ = try await store.upsertMetricSeries((0...60).map { .init(day: week.shiftedDay(by: -$0), key: "hrv", value: 50) },
+                                               deviceId: Repository.whoopSource)
+        let loaded = await PerformanceSnapshotModel.capture(repo: repo, context: week, scope: .trend)
+        XCTAssertEqual(loaded.series["hrv"]?.first?.day, week.shiftedDay(by: -36))
+        let month = PerformanceContext(day: "2026-11-30", domain: .trend, metric: "hrv", windowDays: 30)!
+        let monthly = await PerformanceSnapshotModel.capture(repo: repo, context: month, scope: .trend)
+        XCTAssertEqual(monthly.series["hrv"]?.first?.day, month.shiftedDay(by: -59))
+    }
+
     func testTrendOnlyLoadKeepsStoredStressAndSelectedSkinTemperature() async throws {
         let store = try await WhoopStore.inMemory()
         let repo = Repository(deviceId: Repository.whoopSource)
@@ -235,6 +415,71 @@ final class PerformanceSnapshotTests: XCTestCase {
         XCTAssertEqual(repo.performanceSnapshotCache.revision, cacheRevision)
         XCTAssertEqual(notifications, 0)
         withExtendedLifetime(observer) {}
+    }
+
+    /// Two handles on one database file, like the app: the screens read through the first, Bluetooth writes
+    /// through the second.
+    private func withTwoHandles(_ body: (Repository, WhoopStore) async throws -> Void) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = directory.appendingPathComponent("test.sqlite").path
+        let screens = try await WhoopStore(path: database)
+        let bluetooth = try await WhoopStore(path: database)
+        let repo = Repository(deviceId: Repository.whoopSource)
+        repo.setStoreForTesting(screens)
+        _ = try await screens.upsertDailyMetrics([row("2026-11-15")], deviceId: Repository.whoopSource)
+        await repo.refresh()
+        try await body(repo, bluetooth)
+    }
+
+    /// A sync refreshes twice: once when the raw samples land, once when the new scores are stored. Only the
+    /// second has anything to show, so the first must not rebuild every open screen.
+    func testBluetoothSamplesAloneDoNotRebuildTheScreensAtOnce() async throws {
+        try await withTwoHandles { repo, bluetooth in
+            let revision = repo.performanceSnapshotCache.revision
+            _ = try await bluetooth.upsertMetricSeries([.init(day: "2026-11-15", key: "raw_marker", value: 1)],
+                                                       deviceId: Repository.whoopSource)
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision, "raw samples alone must wait")
+
+            // A score stored through the app's own handle shows at once, and brings the samples with it.
+            let own = await repo.storeHandle()
+            _ = try await XCTUnwrap(own).upsertMetricSeries([.init(day: "2026-11-15", key: "hr_zones13_min", value: 25)],
+                                                            deviceId: Repository.whoopSource)
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision + 1)
+        }
+    }
+
+    /// Waiting is not forgetting: samples held back by one refresh are picked up by a later one, once.
+    func testHeldBackBluetoothSamplesAreShownByALaterRefresh() async throws {
+        try await withTwoHandles { repo, bluetooth in
+            let revision = repo.performanceSnapshotCache.revision
+            _ = try await bluetooth.upsertMetricSeries([.init(day: "2026-11-15", key: "raw_marker", value: 1)],
+                                                       deviceId: Repository.whoopSource)
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision)
+
+            repo.externalOnlyInvalidationInterval = 0      // as if the wait were over, with no new write
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision + 1)
+            await repo.refresh()
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision + 1, "nothing new since")
+        }
+    }
+
+    /// Pulling to refresh asks for the newest data, so it never waits. It still does nothing when nothing changed.
+    func testAForcedRefreshShowsBluetoothSamplesAtOnce() async throws {
+        try await withTwoHandles { repo, bluetooth in
+            let revision = repo.performanceSnapshotCache.revision
+            await repo.refresh(forceSnapshot: true)
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision)
+            _ = try await bluetooth.upsertMetricSeries([.init(day: "2026-11-15", key: "raw_marker", value: 1)],
+                                                       deviceId: Repository.whoopSource)
+            await repo.refresh(forceSnapshot: true)
+            XCTAssertEqual(repo.performanceSnapshotCache.revision, revision + 1)
+        }
     }
 
     func testCancelledScreenStopsItsUnsharedCapture() async throws {

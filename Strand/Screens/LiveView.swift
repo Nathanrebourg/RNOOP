@@ -100,6 +100,10 @@ struct LiveView: View {
     /// Live workout mode (#238) — presents the full in-exercise screen while a manual workout is
     /// active. Auto-opens when a workout begins; closing just hides it (the workout keeps recording).
     @State private var showLiveWorkout = false
+    @State private var finishedWorkout: AppModel.FinishedWorkout?
+    @State private var workoutSaveFailed = false
+    /// The session ended without being saved (under a minute, or nothing recorded).
+    @State private var workoutDiscarded = false
     @State private var showStartSport = false
     @State private var confirmingEndWorkout = false
 
@@ -190,13 +194,35 @@ struct LiveView: View {
                 .environmentObject(model)
                 .environmentObject(live)
         }
-        .alert("End this workout?", isPresented: $confirmingEndWorkout) {
+        .alert(String(localized: "End this workout?"), isPresented: $confirmingEndWorkout) {
             Button("Cancel", role: .cancel) { }
             Button("End workout", role: .destructive) {
-                model.endWorkout()
+                Task {
+                    do {
+                        let wasRecording = model.activeWorkout != nil
+                        let result = try await model.endWorkout()
+                        finishedWorkout = result
+                        workoutDiscarded = wasRecording && result == nil && model.activeWorkout == nil
+                    } catch {
+                        workoutSaveFailed = true
+                    }
+                }
             }
         } message: {
-            Text("This stops recording and saves what's captured so far. It can't be resumed.")
+            Text(String(localized: "This stops recording and saves what's captured so far. It can't be resumed."))
+        }
+        .sheet(item: $finishedWorkout) { workout in
+            NavigationStack {
+                WorkoutDetailView(row: workout.row, recordedSamples: workout.samples)
+            }
+        }
+        .alert("Workout could not be saved", isPresented: $workoutSaveFailed) {
+            Button("OK", role: .cancel) {}
+        }
+        .alert("Workout not saved", isPresented: $workoutDiscarded) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("This session was not saved: it lasted under a minute, or the strap sent no heart rate.")
         }
     }
 

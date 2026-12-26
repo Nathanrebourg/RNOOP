@@ -58,8 +58,8 @@ extension WhoopStore {
     /// back to its PPG estimate (never doubling a beat). This keeps the raw read in lockstep with the
     /// chart path, and lets a PPG-only WHOOP 5 night clear the night-stager's HR-count gate so it is
     /// scorable (#172). The PPG `bpm` is REAL, so it is ROUND-ed to the `HRSample.bpm` Int domain.
-    public func hrSamples(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [HRSample] {
-        try syncRead { db in
+    public nonisolated func hrSamples(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [HRSample] {
+        try concurrentRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT ts, bpm FROM (
                     SELECT ts, bpm FROM hrSample
@@ -101,8 +101,8 @@ extension WhoopStore {
     /// "nothing was inserted since last time, skip the expensive re-read" for pennies, `COUNT(*)` moves on
     /// any insert (including a backfilled OLD night whose `maxTs` wouldn't change), and `maxTs` distinguishes
     /// fresh appends. COALESCE so an empty window is `(0, 0)`, never nil.
-    public func hrFingerprint(deviceId: String, from: Int, to: Int) async throws -> (count: Int, maxTs: Int) {
-        try syncRead { db in
+    public nonisolated func hrFingerprint(deviceId: String, from: Int, to: Int) async throws -> (count: Int, maxTs: Int) {
+        try concurrentRead { db in
             // COUNT(*) and COALESCE(MAX(ts),0) are both NON-NULL, and the aggregate query always returns
             // exactly one row, so fetchOne is non-nil and the columns read straight into Int. The guard is
             // belt-and-suspenders.
@@ -113,6 +113,22 @@ extension WhoopStore {
             let c: Int = row["c"]
             let m: Int = row["m"]
             return (c, m)
+        }
+    }
+
+    /// NROOP: every device id that has at least one raw heart-rate row, found by a loose index scan over
+    /// the `(deviceId, ts)` primary key (one seek per distinct id, never a table walk). Used to find the id
+    /// a strap's samples were actually banked under when it differs from the registry's.
+    public func hrDeviceIds() async throws -> [String] {
+        try syncRead { db in
+            try String.fetchAll(db, sql: """
+                WITH RECURSIVE ids(d) AS (
+                    SELECT MIN(deviceId) FROM hrSample
+                    UNION ALL
+                    SELECT (SELECT MIN(deviceId) FROM hrSample WHERE deviceId > ids.d) FROM ids WHERE ids.d IS NOT NULL
+                )
+                SELECT d FROM ids WHERE d IS NOT NULL
+                """)
         }
     }
 
@@ -340,9 +356,9 @@ extension WhoopStore {
     ///
     /// Passing the same id for both is byte-identical to the old single-id read, so a single-WHOOP
     /// install needs no special case and every existing number is unchanged.
-    public func hrWindowStats(primaryId: String, secondaryId: String,
+    public nonisolated func hrWindowStats(primaryId: String, secondaryId: String,
                               from: Int, to: Int) async throws -> HRWindowStats {
-        try syncRead { db in
+        try concurrentRead { db in
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT COUNT(*) AS n, AVG(bpm) AS avg, MAX(bpm) AS max FROM (
                     SELECT ts, MIN(pri), bpm FROM (
@@ -378,9 +394,9 @@ extension WhoopStore {
     /// second wins, and any second with NO hrSample row falls back to its PPG estimate so the chart
     /// stays continuous through v26-heavy stretches. The fallback rows are `bpm REAL` and only appear
     /// where the device genuinely had no measured HR for that second (anti-join), never doubling a beat.
-    public func hrBuckets(deviceId: String, from: Int, to: Int, bucketSeconds: Int) async throws -> [HRBucket] {
+    public nonisolated func hrBuckets(deviceId: String, from: Int, to: Int, bucketSeconds: Int) async throws -> [HRBucket] {
         let bucket = max(1, bucketSeconds)
-        return try syncRead { db in
+        return try concurrentRead { db in
             // MIN(conf) per bucket: measured rows contribute 1.0, PPG fallback rows their stored
             // autocorrelation conf — so a bucket touched by ANY weak-optical estimate reads as weak
             // (conservative), and a purely-measured bucket stays 1.0. Purely additive projection:
@@ -461,16 +477,16 @@ extension WhoopStore {
     /// Rows are FILTERED, never deleted: the 0x6E stream stays on disk as the cross-check on green.
     /// Every R-R consumer reads through this one function, so the `hrv diag` trace moves with the scores
     /// rather than reporting a coverage nobody can reproduce.
-    public func rrIntervals(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [RRInterval] {
+    public nonisolated func rrIntervals(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [RRInterval] {
         try await rrIntervals(deviceId: deviceId, from: from, to: to, limit: limit,
                               unlabelledAliasOfWhoop5: false)
     }
 
     /// A canonical alias of a WHOOP 5 may hold old mixed-unit rows. Apply its unit guard when the
     /// alias has no confirmed identity; a known WHOOP 4 or another brand retains its own read policy.
-    public func rrIntervals(deviceId: String, from: Int, to: Int, limit: Int,
+    public nonisolated func rrIntervals(deviceId: String, from: Int, to: Int, limit: Int,
                             unlabelledAliasOfWhoop5: Bool) async throws -> [RRInterval] {
-        try syncRead { db in
+        try concurrentRead { db in
             let strictWhoop5 = try Self.isWhoop5RRSource(db: db, deviceId: deviceId,
                 unlabelledAliasOfWhoop5: unlabelledAliasOfWhoop5)
             // One transport for the complete requested interval. Legacy WHOOP 5 rows mix units and
@@ -859,8 +875,8 @@ extension WhoopStore {
         }
     }
 
-    public func gravitySamples(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [GravitySample] {
-        try syncRead { db in
+    public nonisolated func gravitySamples(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [GravitySample] {
+        try concurrentRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT ts, x, y, z, dynAccel FROM gravitySample
                 WHERE deviceId = ? AND ts >= ? AND ts <= ?

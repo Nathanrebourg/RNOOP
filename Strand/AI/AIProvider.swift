@@ -8,6 +8,7 @@ enum AIProvider: String, CaseIterable, Identifiable {
     case anthropic
     case gemini
     case custom
+    case appleOnDevice
 
     var id: String { rawValue }
 
@@ -16,7 +17,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .openAI:    return "OpenAI"
         case .anthropic: return "Anthropic"
         case .gemini:    return "Google Gemini"
-        case .custom:    return "Custom (OpenAI-compatible)"
+        case .custom:        return "Custom (OpenAI-compatible)"
+        case .appleOnDevice: return String(localized: "Apple Intelligence (on iPhone)")
         }
     }
 
@@ -25,7 +27,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .openAI:    return "gpt-5-mini"
         case .anthropic: return "claude-sonnet-4-6"
         case .gemini:    return "gemini-flash-latest"   // stable alias → current Flash, no version churn (#400)
-        case .custom:    return ""   // the user picks the model their server serves
+        case .custom:        return ""   // the user picks the model their server serves
+        case .appleOnDevice: return ""   // single system-managed on-device model
         }
     }
 
@@ -76,6 +79,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
             ]
         case .custom:
             return []   // populated from the server's /models (refreshModels) or typed in
+        case .appleOnDevice:
+            return []   // on-device model has no selectable model list
         }
     }
 
@@ -84,7 +89,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .openAI:    return URL(string: "https://api.openai.com/v1/chat/completions")!
         case .anthropic: return URL(string: "https://api.anthropic.com/v1/messages")!
         case .gemini:    return URL(string: "https://generativelanguage.googleapis.com/v1beta/models")!
-        case .custom:    return AIProvider.customURL(path: "/chat/completions")
+        case .custom:        return AIProvider.customURL(path: "/chat/completions")
+        case .appleOnDevice: return URL(string: "about:blank")!   // never dialled (fully on-device)
         }
     }
 
@@ -93,7 +99,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .openAI:    return URL(string: "https://api.openai.com/v1/models")!
         case .anthropic: return URL(string: "https://api.anthropic.com/v1/models")!
         case .gemini:    return URL(string: "https://generativelanguage.googleapis.com/v1beta/models")!
-        case .custom:    return AIProvider.customURL(path: "/models")
+        case .custom:        return AIProvider.customURL(path: "/models")
+        case .appleOnDevice: return URL(string: "about:blank")!   // never dialled (fully on-device)
         }
     }
 
@@ -102,9 +109,13 @@ enum AIProvider: String, CaseIterable, Identifiable {
         case .openAI:    return OpenAIClient()
         case .anthropic: return AnthropicClient()
         case .gemini:    return GeminiClient()
-        case .custom:    return CustomClient()
+        case .custom:        return CustomClient()
+        case .appleOnDevice: return AppleOnDeviceClient()
         }
     }
+
+    var isOnDevice: Bool { self == .appleOnDevice }
+    var hasModelList: Bool { self != .appleOnDevice }
 
     // MARK: - Custom (OpenAI-compatible) base URL
 

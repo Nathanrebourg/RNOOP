@@ -192,6 +192,17 @@ extension WhoopStore {
         }
     }
 
+    /// Registers a device only when it has no row yet, preserving metadata discovered by BLE.
+    public func insertDeviceIfMissing(id: String, mac: String?, name: String?) async throws {
+        let now = Int(Date().timeIntervalSince1970)
+        try syncWrite { db in
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO device (id, mac, name, firstSeen, lastSeen)
+                VALUES (?, ?, ?, ?, ?)
+                """, arguments: [id, mac, name, now, now])
+        }
+    }
+
     /// Idempotent upsert of decoded streams by natural key. Returns the number of rows
     /// ACTUALLY inserted per stream (0 for rows that already existed).
     ///

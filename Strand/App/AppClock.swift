@@ -47,6 +47,9 @@ enum AppClock {
     /// #1829: memoised for the same reason - `AppLanguage.activeLocale` reads
     /// `Bundle.main.preferredLocalizations` and then CONSTRUCTS a `Locale`, per access.
     static var activeLocale: Locale {
+        // Callers that only format numbers never reach `systemUses24Hour`, so arm the invalidator here too:
+        // without it a region changed in Settings would keep the old separators until the next launch.
+        _ = localeObserver
         cacheLock.lock(); defer { cacheLock.unlock() }
         if let cachedActiveLocale { return cachedActiveLocale }
         let l = AppLanguage.activeLocale

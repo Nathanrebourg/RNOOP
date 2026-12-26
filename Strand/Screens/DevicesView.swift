@@ -109,7 +109,26 @@ private struct DevicesContent: View {
         let warning = ConnectionReadout.rtcWarning(deviceClockUnix: deviceClock,
                                                    strapNewestUnix: live.strapRange?.newestUnix,
                                                    batteryPct: live.batterySamples.last?.soc)
-        return (String(localized: "Clock latched: \(latched) · last frame \(frame)"), warning)
+        // NROOP: readable status instead of the raw debug line. Same signals, same verdicts.
+        let clockText: String
+        if latched == "yes" {
+            clockText = String(localized: "Strap clock OK")
+        } else if latched.hasPrefix("no (RTC") || latched.hasPrefix("no (records") {
+            clockText = String(localized: "Strap clock not set (1970): charge the strap, then reconnect it")
+        } else if latched.hasPrefix("not reported") {
+            clockText = String(localized: "Strap clock: dated by the history being decoded")
+        } else {
+            clockText = String(localized: "Strap clock: confirmed at the next history sync")
+        }
+        let frameText: String
+        if let last = live.lastFrameAtUnix {
+            let age = max(0, Int(Date().timeIntervalSince1970) - last)
+            frameText = age < 60 ? String(localized: "live data received just now")
+                                 : String(localized: "last live data \(frame)")
+        } else {
+            frameText = String(localized: "no live data yet")
+        }
+        return ("\(clockText) · \(frameText)", warning)
     }
 
     /// #802: same shape and copy as `LiveView.reconnectGuideBanner`. Duplicated rather than hoisted

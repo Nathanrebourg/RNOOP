@@ -96,6 +96,7 @@ final class AppModel: ObservableObject {
     @Published var activeWorkout: ActiveWorkout?
     /// The just-ended workout, for a brief inline confirmation on Live (cleared on the next start).
     @Published var lastWorkout: WorkoutRow?
+    private var workoutSaveInFlight = false
 
     /// Records the GPS route of an in-flight distance-type workout (run / ride / walk / hike) from
     /// CoreLocation (#524) , the Apple analogue of Android's `GpsSession` + foreground `LocationManager`.
@@ -109,6 +110,8 @@ final class AppModel: ObservableObject {
     /// True while the active workout is a GPS-type session (drives the End-time route persist). Mirrors
     /// Android's `ActiveWorkout.gpsEnabled`.
     private var activeWorkoutIsGps = false
+    /// Stores the running workout, so an app kill cannot lose it (#529).
+    private let activeWorkoutWriter = ActiveWorkoutWriter()
 
     /// A manual workout in progress. `samples` accumulate from the smoothed live `bpm`; `liveStrain`
     /// is recomputed as the window grows so the active card can show strain building in real time.
@@ -452,11 +455,9 @@ final class AppModel: ObservableObject {
         // actor; no-op on macOS for the Inbox part.
         Task.detached { AppModel.purgeImportInbox(); AppModel.purgeImportTemp() }
 
-        // FIX 2(b): the launch sequence runs at `.utility` so its heavy one-shot 4000-day heal/rescore
-        // yields to UI rendering instead of contending at the inherited user-initiated QoS. The reads are
-        // already off the main actor (analyzeRecent , FIX 1), and at `.utility` the scheduler keeps the
-        // main thread free for SwiftUI during the deep-history pass right after an import / first launch.
-        Task(priority: .utility) { [weak self] in
+        // The app model owns the one cold-launch refresh. Keep it user-initiated so the first dashboard
+        // state is populated promptly; the underlying store reads remain off the main actor.
+        Task(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             #if DEBUG
             // DEBUG-only: when launched with `--demo-seed`, populate a deterministic synthetic
@@ -746,7 +747,7 @@ final class AppModel: ObservableObject {
 
     private func refreshAfterCompletedBackfill() async {
         live.append(log: "Backfill: refreshing dashboard cache from completed sync")
-        await repo.refresh(days: 120)
+        await repo.refresh()
         // Score the freshly-offloaded raw data RIGHT NOW rather than waiting for the next 15-minute
         // analyzeRecent tick , otherwise a just-synced night's Charge / Effort / Rest can take up to
         // 15 minutes to appear on a strap-only (no-import) dashboard. analyzeRecent no-ops if a tick is
@@ -889,18 +890,21 @@ final class AppModel: ObservableObject {
     /// analogue of Android's `persistNonGpsWorkout`. A distance workout records a route as well, and its
     /// fixes are banked separately by `ActiveRouteStore`: keeping them out of here is what lets this stay
     /// a small per-sample write instead of rewriting a growing route on every beat.
-    private func persistActiveWorkout() {
+    ///
+    /// `perSample` encodes off the main actor (`ActiveWorkoutWriter`); start, pause, resume and end store
+    /// before returning.
+    private func persistActiveWorkout(perSample: Bool = false) {
         guard let w = activeWorkout else { return }
-        ActiveWorkoutPersistence.store(
-            ActiveWorkoutPersistence.Snapshot(
-                startSec: Int(w.start.timeIntervalSince1970),
-                sport: w.sport,
-                samples: w.samples,
-                avgHr: w.avgHr,
-                peakHr: w.peakHr,
-                liveStrain: w.liveStrain,
-                pausedAtSec: w.pausedAt.map { Int($0.timeIntervalSince1970) },
-                pausedDurationSec: Int(w.pausedDuration)))
+        let snapshot = ActiveWorkoutPersistence.Snapshot(
+            startSec: Int(w.start.timeIntervalSince1970),
+            sport: w.sport,
+            samples: w.samples,
+            avgHr: w.avgHr,
+            peakHr: w.peakHr,
+            liveStrain: w.liveStrain,
+            pausedAtSec: w.pausedAt.map { Int($0.timeIntervalSince1970) },
+            pausedDurationSec: Int(w.pausedDuration))
+        if perSample { activeWorkoutWriter.storeSoon(snapshot) } else { activeWorkoutWriter.storeNow(snapshot) }
     }
 
     /// If a manual workout was in flight when iOS killed the app, rebuild `activeWorkout` from the durable
@@ -935,7 +939,7 @@ final class AppModel: ObservableObject {
     }
 
     func toggleWorkoutPause() {
-        guard var w = activeWorkout else { return }
+        guard !workoutSaveInFlight, var w = activeWorkout else { return }
         if let pausedAt = w.pausedAt {
             w.pausedDuration += Date().timeIntervalSince(pausedAt)
             w.pausedAt = nil
@@ -950,12 +954,16 @@ final class AppModel: ObservableObject {
 
     /// Abort the active session without saving a workout.
     func discardWorkout() {
-        guard activeWorkout != nil else { return }
+        guard !workoutSaveInFlight, activeWorkout != nil else { return }
+        clearActiveWorkout()
+        lastWorkout = nil
+    }
+
+    private func clearActiveWorkout() {
         activeWorkout = nil
         if activeWorkoutIsGps { gpsRecorder.stop() }
         activeWorkoutIsGps = false
-        ActiveWorkoutPersistence.clear()
-        lastWorkout = nil
+        activeWorkoutWriter.clear()
     }
 
     /// Finish the active workout: finalize the GPS route (#524), score the captured HR window, and save it
@@ -973,23 +981,23 @@ final class AppModel: ObservableObject {
         elapsedSeconds < minimumWorkoutSeconds
     }
 
-    func endWorkout() {
-        guard let w = activeWorkout else { return }
-        activeWorkout = nil
-        let wasGps = activeWorkoutIsGps
-        activeWorkoutIsGps = false
-        // Drop the durable snapshot the instant the session ends , whether it saves below or is discarded
-        // as too-short , so a relaunch never rehydrates an already-finished session (#529).
-        ActiveWorkoutPersistence.clear()
-        // #524: finalize the GPS route. Stop the recorder and take its captured route , it kept
-        // accumulating from CoreLocation independently of the HR window. `capturedRoute()` is nil unless
-        // ≥2 points actually landed (honest: no route, no distance, when nothing was captured , e.g. a
-        // Mac with no GPS, or denied permission). A non-GPS session never armed the recorder.
-        var route: WorkoutRoute?
-        if wasGps {
-            gpsRecorder.stop()
-            route = gpsRecorder.capturedRoute()
+    func endWorkout() async throws -> FinishedWorkout? {
+        guard !workoutSaveInFlight, var w = activeWorkout else { return nil }
+        workoutSaveInFlight = true
+        defer { workoutSaveInFlight = false }
+
+        let workoutDeviceId = deviceId
+        let end = Date()
+        // Freeze recording and retain both active snapshots while the database write is in flight.
+        // A failed write leaves the workout paused, with its captured HR and route available for retry.
+        if !w.isPaused {
+            w.pausedAt = end
+            activeWorkout = w
+            if activeWorkoutIsGps { gpsRecorder.pause() }
+            persistActiveWorkout()
         }
+        let wasGps = activeWorkoutIsGps
+        let route = wasGps ? gpsRecorder.capturedRoute() : nil
         let samples = w.samples
         // Save when there's an HR window OR a real GPS route , a GPS-only walk (HR not streaming) is
         // still a workout (parity with Android's `samples.size < 2 && track.size < 2` discard gate).
@@ -998,10 +1006,10 @@ final class AppModel: ObservableObject {
             emitWorkoutsTrace(WorkoutsTrace.sessionLine(
                 event: "discarded", sportKey: WorkoutSource.traceSportKey(w.sport),
                 hrSamples: samples.count, gpsPoints: route == nil ? 0 : nil))
+            clearActiveWorkout()
             lastWorkout = nil
-            return
+            return nil
         }
-        let end = Date()
         // A session under a minute is a start/stop the wearer did not mean to keep, and it was the thing
         // that made deletion feel broken: the list filled with 5-30 second entries (#2278). Discarded HERE,
         // at save, rather than retained and pruned later, which is the whole difference between dropping
@@ -1019,8 +1027,9 @@ final class AppModel: ObservableObject {
                 gpsPoints: wasGps ? gpsRecorder.pointCount : nil))
             // Drop the route too: keeping a polyline for a session that was never saved would orphan it in
             // RouteStore under a natural key no row claims.
+            clearActiveWorkout()
             lastWorkout = nil
-            return
+            return nil
         }
         let avg = samples.isEmpty ? nil
             : Int((Double(samples.map(\.bpm).reduce(0, +)) / Double(samples.count)).rounded())
@@ -1057,9 +1066,10 @@ final class AppModel: ObservableObject {
             // distance workout; the polyline itself is persisted alongside in RouteStore (the shared
             // WorkoutRow has no route column on Apple). Only a real route sets distance , honest ",".
             distanceM: route?.distanceM, zonesJSON: nil, notes: nil, steps: nil)
-        // Persist the route polyline under the row's natural key so WorkoutDetailView can draw it. On
-        // device only; mirrors the moments / sleepMarks UserDefaults persistence. (#524)
+        guard let store = await repo.storeHandle() else { throw WorkoutSaveError.storeUnavailable }
+        try await store.upsertWorkouts([row], deviceId: workoutDeviceId)
         if let route { RouteStore.store(route, startTs: startTs, sport: w.sport) }
+        clearActiveWorkout()
         lastWorkout = row
         // Workouts & GPS test mode: one session-end summary tagged `.workouts` (the lastSessionSummary readout
         // source) carrying the captured HR window size, the duration, and the accepted GPS point count, so the
@@ -1070,13 +1080,18 @@ final class AppModel: ObservableObject {
             durationSec: Int(w.elapsed(at: end)),
             gpsPoints: wasGps ? gpsRecorder.pointCount : nil))
         buzz(loops: 2, gate: HapticPrefs.workout)
-        Task { [weak self] in
-            guard let self else { return }
-            if let store = await self.repo.storeHandle() {
-                _ = try? await store.upsertWorkouts([row], deviceId: self.deviceId)
-                await self.repo.refresh()
-            }
-        }
+        Task { await repo.refresh() }
+        return FinishedWorkout(row: row, samples: samples)
+    }
+
+    private enum WorkoutSaveError: Error {
+        case storeUnavailable
+    }
+
+    struct FinishedWorkout: Identifiable {
+        let row: WorkoutRow
+        let samples: [HRSample]
+        var id: Int { row.startTs }
     }
 
     /// Append the current smoothed `bpm` to the active workout and recompute its running strain. Called
@@ -1097,7 +1112,7 @@ final class AppModel: ObservableObject {
                                               method: PuffinExperiment.effortMethod, sex: profile.sex) ?? 0
         activeWorkout = w
         // Re-snapshot the durable session so a kill keeps the latest accumulated HR window (#529).
-        persistActiveWorkout()
+        persistActiveWorkout(perSample: true)
     }
 
     /// Drop the smoothing window and blank the hero number so a resume / re-attach shows ","
@@ -1222,6 +1237,11 @@ final class AppModel: ObservableObject {
     /// armed until Experimental is on" copy, instead of hardcoding WHOOP 4.0. Mirrors the Android
     /// `LiveState.whoop5Detected` field the equivalent screen reads.
     var whoop5Detected: Bool { ble.isWhoop5 }
+
+    /// Whether switching the smart alarm on really arms this strap. A WHOOP 5/MG takes its firmware alarm only
+    /// with Protocol probes on (`BLEManager.armStrapAlarm`). Named once here because more than one screen says
+    /// that an alarm is set, and none of them may promise one that will not exist.
+    var strapAlarmWillArm: Bool { !(whoop5Detected && !PuffinExperiment.isEnabled) }
 
     /// Point the WHOOP scan at a specific family, then present nearby straps WITHOUT auto-connecting.
     /// `prepareForModelSwitch()` first clears any sticky bond/connection so the engine is idle, then
@@ -2100,10 +2120,13 @@ final class AppModel: ObservableObject {
     /// nil band → no target → no notification. Android twin: AppViewModel's days-collector call.
     func evaluateStrainTarget() {
         guard let row = repo.today else { return }
+        // The user's own adjustable Effort target for the day wins over the recovery-derived band.
+        let custom = NroopEffortTarget.parse(UserDefaults.standard.string(forKey: NroopEffortTarget.storageKey) ?? "")[row.day]
         StrainTargetNotifier.onDayUpdate(
             day: row.day,
             dayStrain21: row.strain.map { UnitFormatter.effortValue($0, scale: .whoop) },
-            target21: CoupledView.optimalStrainRange(recovery: row.recovery)?.lowerBound,
+            target: custom ?? (CoupledView.optimalStrainRange(recovery: row.recovery)?.lowerBound).map(Double.init),
+            custom: custom != nil,
             enabled: behavior.strainTargetNudge)
     }
 

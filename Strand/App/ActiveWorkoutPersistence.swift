@@ -63,7 +63,8 @@ enum ActiveWorkoutPersistence {
         )
     }
 
-    /// Persist (overwrite) the snapshot. Cheap; called on start + each captured sample.
+    /// Persist (overwrite) the snapshot, encoding it on the calling thread. `ActiveWorkoutWriter` is what the
+    /// app calls on each captured sample.
     static func store(_ snapshot: Snapshot, into defaults: UserDefaults = .standard) {
         guard let data = encode(snapshot) else { return }
         defaults.set(data, forKey: defaultsKey)
@@ -77,5 +78,57 @@ enum ActiveWorkoutPersistence {
     /// Clear the snapshot — called the instant a session ends (saved or discarded).
     static func clear(from defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: defaultsKey)
+    }
+}
+
+/// Stores the running workout's snapshots without encoding them on the main actor. Every heartbeat re-encodes
+/// the whole session: about 100 KB of JSON after an hour, which took longer than a display frame, once a second.
+///
+/// Only the encoding leaves the main actor; the write comes back to it. A background write would be cheaper
+/// still but unsafe: `UserDefaults` posts its change notification on the writing thread, and an observer
+/// registered for the main queue makes that thread wait for the main one, which could itself be waiting here.
+@MainActor
+final class ActiveWorkoutWriter {
+    private let defaults: UserDefaults
+    /// Moves whenever what is being encoded must no longer land: the session ended, or a newer state was
+    /// stored at once.
+    private var generation = 0
+    /// The newest sample not yet encoded. One slot: samples that arrive during an encode replace each other.
+    private var pending: ActiveWorkoutPersistence.Snapshot?
+    /// The encode in flight, nil when everything taken so far has landed.
+    private(set) var work: Task<Void, Never>?
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    /// Store before returning. For the moments a kill must not lose: start, pause, resume, end.
+    func storeNow(_ snapshot: ActiveWorkoutPersistence.Snapshot) {
+        generation += 1
+        pending = nil
+        ActiveWorkoutPersistence.store(snapshot, into: defaults)
+    }
+
+    /// Store a heartbeat's snapshot as soon as it is encoded.
+    func storeSoon(_ snapshot: ActiveWorkoutPersistence.Snapshot) {
+        pending = snapshot
+        if work == nil { work = Task { await drain() } }
+    }
+
+    /// The session ended: nothing stored, and nothing still being encoded may bring it back.
+    func clear() {
+        generation += 1
+        pending = nil
+        ActiveWorkoutPersistence.clear(from: defaults)
+    }
+
+    private func drain() async {
+        while let next = pending {
+            pending = nil
+            let started = generation
+            let data = await Task.detached(priority: .utility) { ActiveWorkoutPersistence.encode(next) }.value
+            if let data, started == generation {
+                defaults.set(data, forKey: ActiveWorkoutPersistence.defaultsKey)
+            }
+        }
+        work = nil
     }
 }

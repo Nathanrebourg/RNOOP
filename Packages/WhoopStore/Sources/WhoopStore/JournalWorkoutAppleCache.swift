@@ -242,8 +242,8 @@ extension WhoopStore {
     }
 
     /// Workouts overlapping [from, to] (by startTs), oldest first.
-    public func workouts(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [WorkoutRow] {
-        try syncRead { db in
+    public nonisolated func workouts(deviceId: String, from: Int, to: Int, limit: Int) async throws -> [WorkoutRow] {
+        try concurrentRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT startTs, endTs, sport, source, durationS, energyKcal, avgHr, maxHr,
                        strain, distanceM, zonesJSON, notes, steps FROM workout
@@ -274,8 +274,8 @@ extension WhoopStore {
     }
 
     /// Apple-Health daily aggregates for days in [from, to] (lexicographic compare), oldest first.
-    public func appleDaily(deviceId: String, from: String, to: String) async throws -> [AppleDaily] {
-        try syncRead { db in
+    public nonisolated func appleDaily(deviceId: String, from: String, to: String) async throws -> [AppleDaily] {
+        try concurrentRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT day, steps, activeKcal, basalKcal, vo2max, avgHr, maxHr, walkingHr, weightKg
                 FROM appleDaily
