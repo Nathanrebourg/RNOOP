@@ -165,7 +165,7 @@ struct LiveView: View {
             }
         }
         .onAppear { refreshLiveSession(); consumeActiveWorkoutRequest() }
-        .onDisappear { model.stopRealtimeHR() }
+        .onDisappear { model.stopRealtimeHR(for: .liveView) }
         // A fresh bond/connection re-arms the BLE stream (Apple must re-send startRealtime on a new
         // connection) WITHOUT bumping the ref-count — `refreshLiveSession`'s `startRealtimeHR` already
         // counted this screen once on `.onAppear`, balanced by the single `stopRealtimeHR` above.
@@ -798,7 +798,7 @@ struct LiveView: View {
     /// battery reading. Balanced by the single `stopRealtimeHR()` on `.onDisappear`.
     private func refreshLiveSession() {
         guard activeConnection else { return }
-        model.startRealtimeHR()
+        model.startRealtimeHR(for: .liveView)
         model.getBattery()
     }
 

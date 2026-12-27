@@ -35,6 +35,8 @@ struct PreWorkoutView: View {
                 }
                 .padding(NoopMetrics.space4)
             }
+            .onAppear { model.startRealtimeHR(for: .preWorkout) }
+            .onDisappear { model.stopRealtimeHR(for: .preWorkout) }
             .navigationTitle(Text("Before you start"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onCancel) }

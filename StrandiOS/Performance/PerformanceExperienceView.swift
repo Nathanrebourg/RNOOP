@@ -394,6 +394,7 @@ struct PerformanceExperienceView: View {
                     }.buttonStyle(.plain)
                 }
             }
+            if day == today { ActiveWorkoutIndicatorSection() }
             if day == today, [PerformanceContext.Domain.sleep, .recovery, .effort].contains(where: { displayedScore($0, snapshot) == nil }) {
                 unscoredTodayStatus(snapshot)
             }

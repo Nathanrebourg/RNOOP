@@ -831,6 +831,7 @@ final class AppModel: ObservableObject {
         let resolved = name.isEmpty ? WorkoutCatalog.defaultSportName : name
         let started = Date()
         activeWorkout = ActiveWorkout(start: started, sport: resolved)
+        startRealtimeHR(for: .activeWorkout)
         // #524: arm GPS route recording for a distance-type sport (run / ride / walk / hike), mirroring
         // Android, which defaults GPS on for `isDistanceSport`. Manual-first / opt-in: only these sports
         // record a route, and the recorder still captures nothing unless the user grants When-In-Use
@@ -922,6 +923,7 @@ final class AppModel: ObservableObject {
         w.pausedAt = snap.pausedAtSec.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         w.pausedDuration = TimeInterval(snap.pausedDurationSec ?? 0)
         activeWorkout = w
+        startRealtimeHR(for: .activeWorkout)
 
         // Rebuild the transient GPS lifecycle flag as well as the durable workout value. Without this,
         // a distance workout restored after an OS kill resumes as a non-GPS workout: Resume never
@@ -961,6 +963,7 @@ final class AppModel: ObservableObject {
 
     private func clearActiveWorkout() {
         activeWorkout = nil
+        stopRealtimeHR(for: .activeWorkout)
         if activeWorkoutIsGps { gpsRecorder.stop() }
         activeWorkoutIsGps = false
         activeWorkoutWriter.clear()
@@ -1421,35 +1424,30 @@ final class AppModel: ObservableObject {
     /// from under the first (#681 , a WHOOP 5/MG manual workout started without first opening Live got
     /// no live HR, so every sample was dropped and the session was silently discarded). Ref-counted to
     /// match Android's `realtimeWanters` (AppViewModel.requestRealtimeHr/releaseRealtimeHr).
-    private var realtimeWanters = 0
+    private var realtimeHolds = RealtimeHolds()
 
-    /// A surface that shows live HR appeared. Arms the realtime stream on the 0→1 edge , and ONLY on
-    /// that edge blanks the stale smoothing window (#46) so a resume shows "," until a fresh sample
-    /// lands, never re-clearing an already-live window when a second concurrent HR surface opens. The
-    /// keep-alive re-arm goes through `ble.startRealtime()` directly, NOT here, so steady-state is
-    /// untouched. Each surface must balance this with exactly one `stopRealtimeHR()` on disappear.
-    func startRealtimeHR() {
-        if realtimeWanters == 0 {
+    /// A surface or active workout that needs live HR took a hold. Arms the realtime stream on the 0->1 edge,
+    /// and ONLY on that edge blanks the stale smoothing window (#46) so a resume shows "—" until a fresh sample
+    /// lands, never re-clearing an already-live window when a second concurrent HR surface opens.
+    func startRealtimeHR(for holder: RealtimeHolds.Holder) {
+        if realtimeHolds.acquire(holder) {
             resetSmoothing()
             ble.startRealtime()
         }
-        realtimeWanters += 1
-    }
-    /// A live-HR surface went away. Stops the realtime stream only when the last one leaves (1→0 edge);
-    /// the lightweight 0x2A37 HR keeps recording regardless. Clamped at 0 so an unbalanced extra stop
-    /// can't drive the count negative and wedge the stream off.
-    func stopRealtimeHR() {
-        realtimeWanters = max(0, realtimeWanters - 1)
-        if realtimeWanters == 0 { ble.stopRealtime() }
     }
 
-    /// Re-issue the BLE realtime arm WITHOUT touching the ref-count , used when a fresh
-    /// connection/bond lands while a surface is already showing live HR (Apple's `ble.startRealtime()`
-    /// must be re-sent on a new connection). A no-op when nothing wants the stream, so a stray
-    /// connection event can't arm it behind a closed Live tab. Mirrors that Android re-arms via its
-    /// own keep-alive rather than re-calling `requestRealtimeHr` on reconnect.
+    /// A live-HR holder went away. Stops the realtime stream only when the last holder leaves (1->0 edge);
+    /// the lightweight 0x2A37 HR keeps recording regardless.
+    func stopRealtimeHR(for holder: RealtimeHolds.Holder) {
+        if realtimeHolds.release(holder) {
+            ble.stopRealtime()
+        }
+    }
+
+    /// Re-issue the BLE realtime arm WITHOUT touching the holder set — used when a fresh connection/bond lands
+    /// while a surface or active workout still holds live HR.
     func rearmRealtimeIfWanted() {
-        guard realtimeWanters > 0 else { return }
+        guard realtimeHolds.isActive else { return }
         ble.startRealtime()
     }
     /// Ask the strap for a fresh battery reading.
