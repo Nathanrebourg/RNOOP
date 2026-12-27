@@ -14,6 +14,8 @@ struct WeeklyPlanView: View {
     @AppStorage(NroopPlanGoals.stepsDaysKey) private var stepsDays = 0
     @AppStorage(NroopPlanGoals.strengthMinutesKey) private var strengthMinutes = 0
     @State private var workouts: [WorkoutRow] = []
+    @State private var stepsByDay: [String: Double] = [:]
+    @State private var importedStrengthByDay: [String: Double] = [:]
     @State private var loadedKey: String?
 
     private var goals: WeeklyPlanGoals {
@@ -47,8 +49,19 @@ struct WeeklyPlanView: View {
             .task(id: loadKey) {
                 loadedKey = nil
                 let values = await repo.workoutRows(days: 8)
+                let weekDays = WeeklyPlanSource.rows(days: Array(repo.days.suffix(14)), workouts: [], now: context.date)
+                var stepsMap: [String: Double] = [:]
+                var strMap: [String: Double] = [:]
+                if let from = weekDays.first?.day, let to = weekDays.last?.day {
+                    let resolved = await repo.resolvedSeries(keys: ["steps", "steps_est", "strength_min"], source: repo.deviceId, from: from, to: to)
+                    for p in resolved["steps_est"]?.points ?? [] where p.value.isFinite { stepsMap[p.day] = p.value }
+                    for p in resolved["steps"]?.points ?? [] where p.value.isFinite { stepsMap[p.day] = p.value }
+                    for p in resolved["strength_min"]?.points ?? [] where p.value.isFinite { strMap[p.day] = p.value }
+                }
                 guard !Task.isCancelled else { return }
                 workouts = values
+                stepsByDay = stepsMap
+                importedStrengthByDay = strMap
                 loadedKey = loadKey
             }
         }
@@ -60,7 +73,7 @@ struct WeeklyPlanView: View {
                 .font(StrandFont.subhead)
                 .foregroundStyle(StrandPalette.textSecondary)
             if let first = rows.first, let last = rows.last {
-                Text(verbatim: "\(first.day) – \(last.day)")
+                Text(verbatim: WeeklyPlanSummary.formattedRange(first: first.day, last: last.day))
                     .font(StrandFont.bodyNumber)
                     .foregroundStyle(StrandPalette.textPrimary)
             }
@@ -106,10 +119,24 @@ struct WeeklyPlanView: View {
     }
 
     private func progressCard(_ rows: [WeeklyPlanDay], workoutsReady: Bool) -> some View {
+        let summary = WeeklyPlanSummary.build(
+            rows: rows, goals: goals, dailyStepsGoal: dailySteps, stepsDaysGoal: stepsDays,
+            strengthMinutesGoal: strengthMinutes, stepsByDay: stepsByDay,
+            importedStrengthByDay: importedStrengthByDay, workouts: workouts, workoutsReady: workoutsReady)
         let progress = WeeklyPlanEngine.progress(rows: rows, goals: goals)
         return NoopCard {
             VStack(alignment: .leading, spacing: NoopMetrics.cardInnerSpacing) {
                 Text("Recorded progress").font(StrandFont.headline)
+                if let percent = summary.percent, !rows.isEmpty {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: "\(percent) %").font(StrandFont.title2).monospacedDigit()
+                        Text("accomplished").font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
+                        Spacer()
+                        Text(summary.daysLeft == 1 ? String(localized: "Last day") : String(localized: "\(summary.daysLeft) days left"))
+                            .font(StrandFont.footnote).foregroundStyle(StrandPalette.textSecondary)
+                    }
+                    ProgressView(value: Double(percent), total: 100).tint(PerformanceDesign.recoveryHigh)
+                }
                 if goals.sleepNights > 0 {
                     Text("Sleep nights at your duration: \(progress.sleepNights) / \(goals.sleepNights)")
                         .font(StrandFont.bodyNumber)
@@ -133,6 +160,22 @@ struct WeeklyPlanView: View {
                 } else {
                     Text("Workout goal is off").font(StrandFont.subhead)
                 }
+                if dailySteps > 0 && stepsDays > 0 {
+                    Text("Days at \(dailySteps) steps: \(summary.stepDays) / \(stepsDays)")
+                        .font(StrandFont.bodyNumber)
+                    ProgressView(value: Double(min(summary.stepDays, stepsDays)), total: Double(stepsDays))
+                        .tint(StrandPalette.accent)
+                }
+                if strengthMinutes > 0 {
+                    if workoutsReady {
+                        Text("Strength: \(Int(summary.strengthMinutes.rounded())) / \(strengthMinutes) min")
+                            .font(StrandFont.bodyNumber)
+                        ProgressView(value: min(summary.strengthMinutes, Double(strengthMinutes)), total: Double(strengthMinutes))
+                            .tint(StrandPalette.accent)
+                    } else {
+                        Text("Loading recorded workouts…").font(StrandFont.subhead)
+                    }
+                }
             }
             .foregroundStyle(StrandPalette.textPrimary)
         }
@@ -145,7 +188,7 @@ struct WeeklyPlanView: View {
                 ForEach(rows, id: \.day) { row in
                     VStack(alignment: .leading, spacing: NoopMetrics.space1) {
                         HStack {
-                            Text(verbatim: row.day).font(StrandFont.bodyNumber)
+                            Text(verbatim: WeeklyPlanSummary.formattedDay(row.day)).font(StrandFont.bodyNumber)
                             if row.isToday {
                                 Text("Today · provisional").font(StrandFont.caption)
                                     .foregroundStyle(StrandPalette.accent)

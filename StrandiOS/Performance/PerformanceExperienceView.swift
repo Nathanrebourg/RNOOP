@@ -51,6 +51,7 @@ struct PerformanceExperienceView: View {
     @State private var showManualWorkout = false
     /// The plan week, prepared when its data changes (not in body). Workouts are missing until `planReady`.
     @State private var planRows: [WeeklyPlanDay] = []
+    @State private var planWorkouts: [WorkoutRow] = []
     @State private var planReady = false
     @State private var stressTimeline: [DaytimeStress.HourPoint] = []
     /// Display-only 24 h stress points (includes night), used for the Home stress chart.
@@ -246,6 +247,7 @@ struct PerformanceExperienceView: View {
             if !planReady { planRows = WeeklyPlanSource.rows(days: Array(repo.days.suffix(14)), workouts: [], now: Date()) }
             let workouts = await repo.workoutRows(days: 8)
             guard !Task.isCancelled else { return }
+            planWorkouts = workouts
             let rows = WeeklyPlanSource.rows(days: Array(repo.days.suffix(14)), workouts: workouts, now: Date())
             if planRows != rows { planRows = rows }
             if !planReady { planReady = true }
@@ -601,19 +603,21 @@ struct PerformanceExperienceView: View {
     private func weeklyPlan(_ snapshot: PerformanceSnapshot) -> some View {
         let goals = WeeklyPlanGoals(sleepMinutes: planSleepMinutes, sleepNights: planSleepNights, workoutDays: planWorkoutDays)
         let rows = planRows
+        var stepsByDay: [String: Double] = [:]
+        var importedStrengthByDay: [String: Double] = [:]
+        for row in rows where !row.isFuture {
+            if let v = planDailyValue(snapshot, keys: ["steps", "steps_est"], day: row.day) { stepsByDay[row.day] = v }
+            if let v = planDailyValue(snapshot, keys: ["strength_min"], day: row.day) { importedStrengthByDay[row.day] = v }
+        }
+        let summary = WeeklyPlanSummary.build(
+            rows: rows, goals: goals, dailyStepsGoal: planDailySteps, stepsDaysGoal: planStepsDays,
+            strengthMinutesGoal: planStrengthMinutes, stepsByDay: stepsByDay,
+            importedStrengthByDay: importedStrengthByDay, workouts: planWorkouts, workoutsReady: planReady)
         let progress = WeeklyPlanEngine.progress(rows: rows, goals: goals)
-        let observed = rows.filter { !$0.isFuture }
-        let stepDays = planDailySteps > 0 ? observed.filter {
-            (planDailyValue(snapshot, keys: ["steps", "steps_est"], day: $0.day) ?? -1) >= Double(planDailySteps)
-        }.count : 0
-        let strength = observed.compactMap { planDailyValue(snapshot, keys: ["strength_min"], day: $0.day) }.reduce(0, +)
-        var fractions: [Double] = []
-        if goals.sleepNights > 0 { fractions.append(min(1, Double(progress.sleepNights) / Double(goals.sleepNights))) }
-        if goals.workoutDays > 0 && planReady { fractions.append(min(1, Double(progress.workoutDays) / Double(goals.workoutDays))) }
-        if planDailySteps > 0 && planStepsDays > 0 { fractions.append(min(1, Double(stepDays) / Double(planStepsDays))) }
-        if planStrengthMinutes > 0 { fractions.append(min(1, strength / Double(planStrengthMinutes))) }
-        let percent = fractions.isEmpty ? nil : Int((fractions.reduce(0, +) / Double(fractions.count) * 100).rounded())
-        let daysLeft = rows.filter { $0.isFuture || $0.isToday }.count
+        let stepDays = summary.stepDays
+        let strength = summary.strengthMinutes
+        let percent = summary.percent
+        let daysLeft = summary.daysLeft
         return NavigationLink { WeeklyPlanView().modifier(PerformanceLegacyContextReset()) } label: {
             PerformancePanel {
                 VStack(alignment: .leading, spacing: NoopMetrics.space3) {
@@ -640,11 +644,11 @@ struct PerformanceExperienceView: View {
                         Text("Days at \(planDailySteps) steps: \(stepDays) / \(planStepsDays)").font(StrandFont.subhead).monospacedDigit()
                         ProgressView(value: Double(min(stepDays, planStepsDays)), total: Double(planStepsDays))
                     }
-                    if planStrengthMinutes > 0 {
+                    if planStrengthMinutes > 0 && planReady {
                         Text("Strength: \(Int(strength.rounded())) / \(planStrengthMinutes) min").font(StrandFont.subhead).monospacedDigit()
                         ProgressView(value: min(strength, Double(planStrengthMinutes)), total: Double(planStrengthMinutes))
                     }
-                    if fractions.isEmpty {
+                    if goals.sleepNights == 0 && goals.workoutDays == 0 && (planDailySteps == 0 || planStepsDays == 0) && planStrengthMinutes == 0 {
                         Text("Choose your weekly sleep and activity goals.").font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
                     }
                 }
