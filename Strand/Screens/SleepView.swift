@@ -2171,9 +2171,11 @@ struct SleepView: View {
     /// pre-computed minute count. Android twin: SleepScreen's onset stub-test caller needs the same
     /// both-format decode.
     static func decodedAsleepMinutes(_ json: String?, effectiveStartTs: Int) -> Double {
-        decodeStages(json)?.asleep
-            ?? decodeSegments(json, sessionStart: effectiveStartTs)?.stages.asleep
-            ?? 0
+        AsleepMinutesMemo.value(json: json, effectiveStartTs: effectiveStartTs) {
+            decodeStages(json)?.asleep
+                ?? decodeSegments(json, sessionStart: effectiveStartTs)?.stages.asleep
+                ?? 0
+        }
     }
 
     /// Decode the imported stagesJSON dict of MINUTES {"light","deep","rem","awake"}.

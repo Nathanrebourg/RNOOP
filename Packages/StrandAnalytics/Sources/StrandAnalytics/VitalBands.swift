@@ -106,24 +106,41 @@ public enum VitalBands {
     /// would be banded against an ancient still-"trusted" baseline. Malformed day keys are dropped.
     /// Pure: fixed UTC math over the day keys only (no device clock).
     public static func calendarSeries(_ rows: [(day: String, value: Double?)]) -> [Double?] {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0)!
-        let dates = rows.compactMap { f.date(from: $0.day) }
-        guard let first = dates.min(), let last = dates.max() else { return [] }
         // Last write wins for a duplicated day key, matching the dictionary the Kotlin port builds.
-        var byDay: [String: Double?] = [:]
-        for r in rows where f.date(from: r.day) != nil { byDay[r.day] = r.value }
-        var out: [Double?] = []
-        var d = first
-        while d <= last {
-            out.append(byDay[f.string(from: d)] ?? nil)
-            guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
-            d = next
+        var byDay: [Int: Double?] = [:]
+        var first = Int.max
+        var last = Int.min
+        for r in rows {
+            guard let d = epochDay(r.day) else { continue }
+            byDay[d] = r.value
+            if d < first { first = d }
+            if d > last { last = d }
         }
-        return out
+        guard first <= last else { return [] }
+        return (first...last).map { byDay[$0] ?? nil }
+    }
+
+    /// Parses a strict Gregorian "yyyy-MM-dd" day key into a proleptic epoch day number without DateFormatter.
+    static func epochDay(_ key: String) -> Int? {
+        let b = Array(key.utf8)
+        guard b.count == 10, b[4] == 45, b[7] == 45 else { return nil }
+        func digits(_ range: Range<Int>) -> Int? {
+            var v = 0
+            for c in b[range] {
+                guard c >= 48, c <= 57 else { return nil }
+                v = v * 10 + Int(c) - 48
+            }
+            return v
+        }
+        guard let y = digits(0..<4), let m = digits(5..<7), let d = digits(8..<10),
+              y >= 1, (1...12).contains(m), d >= 1 else { return nil }
+        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+        let maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+        guard d <= maxDay else { return nil }
+        let yy = m <= 2 ? y - 1 : y
+        let era = yy / 400
+        let yoe = yy - era * 400
+        let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1
+        return era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
     }
 }
