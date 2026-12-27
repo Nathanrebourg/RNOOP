@@ -42,10 +42,10 @@ final class IntelligenceEngine: ObservableObject {
     /// #899-A re-arm: a `force: true` recompute (a post-backfill rescore AppModel kicks off after a sync)
     /// that arrives while an idle-tick pass already holds the `computing` lock would otherwise be SILENTLY
     /// dropped, so a freshly-synced night intermittently never gets re-scored until the next cycle and Today
-    /// falls back to the last scored day. Instead the dropped force sets this flag; the in-flight pass's
-    /// `defer` re-invokes `analyzeRecent(force: true)` ONCE when it clears. A single re-arm (the flag is
-    /// cleared BEFORE the re-invoke) bounds it to one extra pass , no recompute storm.
-    private var pendingForcedRescore = false
+    /// falls back to the last scored day. Instead the dropped request is kept here, the strongest one winning;
+    /// the in-flight pass's `defer` re-invokes `analyzeRecent` ONCE with what was asked. A single re-arm (this
+    /// is cleared BEFORE the re-invoke) bounds it to one extra pass , no recompute storm.
+    private var queuedRescore = QueuedRescore.none
     /// Uptime the pass holding `computing` started at, and how many days it covers; nil when none is running.
     private var runningPassStart: UInt64?
     private var runningPassDays = 0
@@ -814,15 +814,14 @@ final class IntelligenceEngine: ObservableObject {
         // post-backfill rescore after a sync) , dropping it would leave a freshly-synced night unscored
         // until the next cycle. Re-arm instead: flag it so the running pass's `defer` re-invokes once.
         guard !computing else {
-            if force {
-                // Said once per running pass, not per trigger: a pass that holds the lock for hours otherwise
-                // turns every post-offload re-score into a silent no-op, and the log shows syncs but no scores.
-                if !pendingForcedRescore, let started = runningPassStart {
-                    let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
-                    diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
-                }
-                pendingForcedRescore = true
+            let request = QueuedRescore(force: force, skipIfUnchanged: skipIfUnchanged)
+            // Said once per running pass, not per trigger: a pass that holds the lock for hours otherwise
+            // turns every post-offload re-score into a silent no-op, and the log shows syncs but no scores.
+            if queuedRescore == .none, request != .none, let started = runningPassStart {
+                let heldFor = Int(Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000)
+                diagnosticSink?("re-score: queued behind a \(runningPassDays)-day pass running for \(heldFor) s", nil)
             }
+            queuedRescore = max(queuedRescore, request)
             return
         }
         // #2607: claim the pass before either store await can admit another MainActor caller.
@@ -834,13 +833,18 @@ final class IntelligenceEngine: ObservableObject {
         defer {
             computing = false
             runningPassStart = nil
-            if pendingForcedRescore {
-                pendingForcedRescore = false
+            let next = queuedRescore.followUp(afterHistoryRepair: preserveUnscoredHistory)
+            queuedRescore = .none
+            if next != .none {
                 // A forced update queued during the upgrade repair owes a normal recent pass,
                 // not another full-history repair (#2606). Its completion belongs to this pass.
                 let followUpDays = preserveUnscoredHistory ? 21 : maxDays
+                // Named, because left alone a gated pass is logged as post-offload, and the resume path asks
+                // the same way (#2238).
                 Task {
-                    await self.analyzeRecent(maxDays: followUpDays, force: true)
+                    await self.analyzeRecent(maxDays: followUpDays, force: true,
+                                             skipIfUnchanged: next == .ifChanged,
+                                             triggerLabel: next == .ifChanged ? "queued" : nil)
                 }
             }
         }
@@ -865,7 +869,12 @@ final class IntelligenceEngine: ObservableObject {
         // Oura / Apple Watch / re-added-WHOOP install the per-device read returned 0, so this gate never
         // fired and a night finishing after launch stayed unscored until relaunch. Scoring below still reads
         // the registry's ACTIVE device (`owner`); only this change-detector needed to be cross-device.
+        //
+        // Timed, with the per-day checks further down: on a large store a pass that re-scores one night still
+        // spends seconds proving the others are current, and no line said so. Uptime, like the pass itself.
+        let storeCheckStart = DispatchTime.now().uptimeNanoseconds
         let wmKey = (try? await store.analysisFingerprint()) ?? ""
+        let storeCheckNanos = DispatchTime.now().uptimeNanoseconds &- storeCheckStart
         // #1538: read the stored watermark ONCE for both gates and the attribution line below. There is no
         // suspension point between them, so the three reads this replaces could not disagree — but the log
         // line asserting `newData` and the gate deciding whether to run must be the SAME comparison by
@@ -1175,8 +1184,8 @@ final class IntelligenceEngine: ObservableObject {
         }
         let inDayScanCache = dayScanCache
 
-        let (scanned, skippedDayLines, updatedDayScanCache, recoveryLabQualities):
-            ([DayScan], [String], [String: (key: String, scan: DayScan)], [String: QualityRecovery.Quality]) = await Task.detached(priority: .utility) {
+        let (scanned, skippedDayLines, updatedDayScanCache, recoveryLabQualities, nightCheckNanos):
+            ([DayScan], [String], [String: (key: String, scan: DayScan)], [String: QualityRecovery.Quality], UInt64) = await Task.detached(priority: .utility) {
             var out: [DayScan] = []
             var labQualities: [String: QualityRecovery.Quality] = [:]
             // Days skipped below (too few HR samples) never get a DayScan, so this diagnostic can't ride
@@ -1212,6 +1221,9 @@ final class IntelligenceEngine: ObservableObject {
             // itself. Emitted once per pass beside the reuse line.
             var dayPrepSeconds = 0.0
             var dayScoreSeconds = 0.0
+            // Owner, sibling and fingerprint reads for the PAST nights: what deciding to reuse them costs.
+            // Today is always scored, so its reads are not a check.
+            var nightCheckNanos: UInt64 = 0
             // #1538: days that were actually cacheable this pass (freshly scored AND stored under a key).
             // Together with `dayCacheReused` this is the honest denominator for the reuse ratio — see the
             // diagnostic at the end of the loop.
@@ -1266,6 +1278,7 @@ final class IntelligenceEngine: ObservableObject {
                                                  nowLocalMidnight: nowLocalMidnight,
                                                  now: now)
 
+                let checkStart = DispatchTime.now().uptimeNanoseconds
                 // I2: pick the single device that owns this day, and read ITS streams below. With one device
                 // this resolves to `deviceId` (active strap, has data → priority 0), so nothing changes; with
                 // multiple sources the day is scored from exactly one (active strap > other live straps >
@@ -1355,12 +1368,17 @@ final class IntelligenceEngine: ObservableObject {
                             if cached.key == key {
                                 out.append(cached.scan)
                                 dayCacheReused += 1
+                                nightCheckNanos &+= DispatchTime.now().uptimeNanoseconds &- checkStart
                                 continue
                             }
                             let why = AnalyzeRecentDayCache.missReason(cachedKey: cached.key, freshKey: key)
                             dayCacheMissBy[why, default: 0] += 1
                         }
                     }
+                }
+
+                if dayStart != nowLocalMidnight {
+                    nightCheckNanos &+= DispatchTime.now().uptimeNanoseconds &- checkStart
                 }
 
                 // #1538: split the per-day cost into the READ+PREP phase and the SCORE phase. The pass has
@@ -2059,7 +2077,7 @@ final class IntelligenceEngine: ObservableObject {
                 rrTruncated: rrWindow.truncatedReads,
                 hrOwnerFlips: hrWindow.ownerFlips, rrOwnerFlips: rrWindow.ownerFlips,
                 hrReuseOff: hrWindow.reuseOffReads, rrReuseOff: rrWindow.reuseOffReads))
-            return (out, skippedDayLines, dayScanCacheLocal, labQualities)
+            return (out, skippedDayLines, dayScanCacheLocal, labQualities, nightCheckNanos)
         }.value
         // #1005: write the loop's updated reuse cache back to the (main-actor) stored property. The pass ran
         // to completion above (`.value` awaited), so there is no concurrent access.
@@ -2928,8 +2946,8 @@ final class IntelligenceEngine: ObservableObject {
             }
         }
         let inStepsMotionCache = stepsMotionCache
-        let (refStepsByDay, motionByDay, updatedStepsMotionCache, stepsMotionLogLine):
-            ([String: Double], [String: Double], [String: (key: String, motion: Double)], String) =
+        let (refStepsByDay, motionByDay, updatedStepsMotionCache, stepsMotionLogLine, motionCheckNanos):
+            ([String: Double], [String: Double], [String: (key: String, motion: Double)], String, UInt64) =
             await Task.detached(priority: .utility) {
             // Phone reference steps per day, from the apple-health daily rows (steps > 0 only).
             // #693: read `appleDaily`, NOT `dailyMetrics`. Apple-Health import writes the phone step count into
@@ -2951,12 +2969,14 @@ final class IntelligenceEngine: ObservableObject {
             var motionCacheLocal = inStepsMotionCache
             var motionReused = 0
             var motionFolded = 0
+            var motionCheckNanos: UInt64 = 0
             var motionWindow: Set<String> = []
             for off in 0..<stepsCalDays {
                 let dayMid = Self.midnightLocal(nowLocalMidnight - off * 86_400, offsetSec: tzOffset)
                 let dayEnd = dayMid + 86_400 - 1
                 let dayKey = AnalyticsEngine.dayString(dayMid, offsetSec: tzOffset)
                 motionWindow.insert(dayKey)
+                let checkStart = DispatchTime.now().uptimeNanoseconds
                 let owner = await Self.resolveDayOwner(day: dayKey, from: dayMid, to: dayEnd, store: store,
                                                        devices: regDevices, activeId: regActiveId,
                                                        registry: registry, fallbackDeviceId: stepsFallbackId)
@@ -2965,6 +2985,7 @@ final class IntelligenceEngine: ObservableObject {
                 // has since gained gravity. On a nil fingerprint the cache is bypassed in both directions:
                 // fold fresh, and store nothing under a key that does not describe anything.
                 let fp = try? await store.gravityFingerprint(deviceId: owner, from: dayMid, to: dayEnd)
+                motionCheckNanos &+= DispatchTime.now().uptimeNanoseconds &- checkStart
                 let key = fp.map { StepsMotionCache.cacheKey(owner: owner, gravityCount: $0.count,
                                                              gravityMaxTs: $0.maxTs) }
                 let m: Double
@@ -2994,7 +3015,7 @@ final class IntelligenceEngine: ObservableObject {
             motionCacheLocal = motionCacheLocal.filter { motionWindow.contains($0.key) }
             let motionLog = StepsMotionCache.logLine(reused: motionReused, folded: motionFolded,
                                                      size: motionCacheLocal.count)
-            return (refSteps, motion, motionCacheLocal, motionLog)
+            return (refSteps, motion, motionCacheLocal, motionLog, motionCheckNanos)
         }.value
         stepsMotionCache = updatedStepsMotionCache
         // Write the pruned cache back, only when it moved. `serialize` renders sorted, so a pass that reused
@@ -3012,6 +3033,14 @@ final class IntelligenceEngine: ObservableObject {
             (name: "dayOwner", calls: probeCounts.dayOwner.calls, seconds: probeCounts.dayOwner.seconds),
             (name: "ownerHr", calls: probeCounts.ownerHr.calls, seconds: probeCounts.ownerHr.seconds),
             (name: "gravityFp", calls: probeCounts.gravityFp.calls, seconds: probeCounts.gravityFp.seconds),
+        ]), nil)
+        // What the whole pass spent proving cached days are still current: the store-wide fingerprint, then the
+        // owner and fingerprint reads for each past night and each motion day. The day loop's own `cost` line
+        // starts after these and `postLoop` starts later still, so they showed up only as missing time.
+        diagnosticSink?(AnalysisPhaseTally.logLine(scope: "validation", [
+            (name: "store", seconds: Double(storeCheckNanos) / 1_000_000_000),
+            (name: "nights", seconds: Double(nightCheckNanos) / 1_000_000_000),
+            (name: "motion", seconds: Double(motionCheckNanos) / 1_000_000_000),
         ]), nil)
         // #1816: persist whether the strap has banked ANY motion in the calibration scan window, so the
         // Today tile can distinguish "Need N more phone-step days" (motion exists, phone half missing)
@@ -3204,7 +3233,7 @@ final class IntelligenceEngine: ObservableObject {
             // matching the Android one-re-pass bound; the budget restores once a pass heals nothing.
             if !healRearmedThisCycle {
                 healRearmedThisCycle = true
-                pendingForcedRescore = true
+                queuedRescore = .always
             }
         } else {
             healRearmedThisCycle = false

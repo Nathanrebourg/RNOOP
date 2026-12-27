@@ -137,3 +137,30 @@ enum RescoreBackgroundPolicy {
     /// settles, and a foregrounded pass is never spaced.
     static let backgroundSpacingSeconds: Double = 30 * 60
 }
+
+/// A re-score request waiting for the running pass to end. The strongest one is kept, and runs once.
+///
+/// A plain "something is waiting" flag lost what had been asked. A finished sync wants a pass only if the raw
+/// data moved, and one sync often sends two such requests, so the second one re-scored every night over data
+/// the first had just read. On one phone's day that was 12 passes out of 70, for 22 minutes of CPU.
+enum QueuedRescore: Comparable {
+    /// Nothing is waiting.
+    case none
+    /// A finished sync is waiting: run only if the raw data moved past what the pass scored.
+    case ifChanged
+    /// An edit, an import, a recalculation or a heal is waiting. Those change scores without changing raw data,
+    /// so the fingerprint cannot say whether they are done.
+    case always
+
+    /// What an `analyzeRecent` call that finds the lock taken leaves behind. An idle tick leaves nothing: the
+    /// running pass covers it.
+    init(force: Bool, skipIfUnchanged: Bool) {
+        self = !force ? .none : (skipIfUnchanged ? .ifChanged : .always)
+    }
+
+    /// What to run now that the pass has ended. A history repair scored years of nights, so whatever was
+    /// waiting behind it owes the normal recent pass even if no new row landed (#2606).
+    func followUp(afterHistoryRepair: Bool) -> QueuedRescore {
+        afterHistoryRepair && self != .none ? .always : self
+    }
+}
