@@ -220,6 +220,7 @@ final class Repository: ObservableObject {
     /// this instead of waiting for a full `refreshSeq` data refresh, which a hydration write never causes,
     /// so the card sat stale until an unrelated sync landed. Race-free: Repository is @MainActor.
     @Published private(set) var hydrationSeq = 0
+    @Published private(set) var journalSeq = 0
     func noteHydrationChanged() { hydrationSeq += 1 }
 
     /// Bumped whenever a period-start row is logged or removed. Cycle surfaces use this lightweight
@@ -2922,6 +2923,7 @@ final class Repository: ObservableObject {
         _ = try? await store.upsertJournal(
             [JournalEntry(day: day, question: question, answeredYes: answeredYes, notes: notes)],
             deviceId: Self.journalDeviceId)
+        journalSeq += 1
     }
 
     /// Write one native NUMERIC answer (#322): stores the value AND answeredYes=true, so the existing
@@ -2933,6 +2935,7 @@ final class Repository: ObservableObject {
             [JournalEntry(day: day, question: question, answeredYes: true, notes: notes,
                           numericValue: value)],
             deviceId: Self.journalDeviceId)
+        journalSeq += 1
     }
 
     /// Per-question numeric series (question → [day: value]) over the imported ∪ native union, native
@@ -2953,6 +2956,7 @@ final class Repository: ObservableObject {
     func clearJournalAnswer(day: String, question: String) async {
         guard let store = await ensureStore() else { return }
         _ = try? await store.deleteJournal(deviceId: Self.journalDeviceId, day: day, question: question)
+        journalSeq += 1
     }
 
     /// All workouts (WHOOP + Apple Health + manual + grandfathered detected bouts), newest first.

@@ -82,7 +82,7 @@ extension View {
                 }
             case .metricExplorer: MetricExplorerView()
             case .workouts: WorkoutsView()
-            case .behaviorInsights: PersonalEvidenceView()
+            case .behaviorInsights: InsightsHubView()
             case .dataSources: DataSourcesView()
             case .stress: StressView()
             case .sleep: SleepView()
