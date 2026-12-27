@@ -46,13 +46,14 @@ struct WorkoutStartControl: View {
             }
         }
         .sheet(isPresented: Binding(get: { pendingSport != nil }, set: { if !$0 { pendingSport = nil } })) {
-            PreWorkoutView(sport: pendingSport ?? "", onStart: {
-                let name = pendingSport ?? ""
+            PreWorkoutView(sport: pendingSport ?? "", onStart: { name in
                 pendingSport = nil
+                RecentSportsPrefs.recordSelection(name)
                 model.startWorkout(sport: name)
                 showLiveWorkout = true
             }, onCancel: { pendingSport = nil })
             .environmentObject(model)
+            .environmentObject(model.live)
         }
     }
 
@@ -79,7 +80,8 @@ struct WorkoutStartControl: View {
     }
 
     private func openWorkout() {
-        if model.activeWorkout == nil { showStartSport = true }
-        else { showLiveWorkout = true }
+        guard model.activeWorkout == nil else { showLiveWorkout = true; return }
+        if let last = RecentSportsPrefs.recent().first { pendingSport = last }
+        else { showStartSport = true }
     }
 }

@@ -17,8 +17,18 @@ struct EffortTargetProgressView: View {
 
     var body: some View {
         Group {
-            if UnitPrefs.resolveEffortScale(effortPreference) == .whoop, let target {
-                content(target)
+            if UnitPrefs.resolveEffortScale(effortPreference) == .whoop {
+                if let target {
+                    content(target)
+                } else if showsPicker {
+                    Button {
+                        targetsRaw = NroopEffortTarget.setting(10.0, day: today, in: targetsRaw)
+                    } label: {
+                        Label("Set a target", systemImage: "scope")
+                            .font(StrandFont.subhead)
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
         }
         .task { await tracker.run(repo: model.repo, profile: model.profile) }

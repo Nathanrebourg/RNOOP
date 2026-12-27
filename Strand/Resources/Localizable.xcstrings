@@ -1,6 +1,9 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Change activity": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Change activity"}}, "fr": {"stringUnit": {"state": "translated", "value": "Changer d’activité"}}}},
+    "Set a target": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Set a target"}}, "fr": {"stringUnit": {"state": "translated", "value": "Définir un objectif"}}}},
+    "Your route will be recorded if location is allowed.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Your route will be recorded if location is allowed."}}, "fr": {"stringUnit": {"state": "translated", "value": "Votre parcours sera enregistré si la localisation est autorisée."}}}},
     "Today vs. last 30 days": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Today vs. last 30 days"}}, "fr": {"stringUnit": {"state": "translated", "value": "Aujourd’hui par rapport aux 30 derniers jours"}}}},
     "Selected day vs. previous 30 days": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Selected day vs. previous 30 days"}}, "fr": {"stringUnit": {"state": "translated", "value": "Jour sélectionné par rapport aux 30 jours précédents"}}}},
     "Respiratory rate · 7 days": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Respiratory rate · 7 days"}}, "fr": {"stringUnit": {"state": "translated", "value": "Fréquence respiratoire · 7 jours"}}}},
