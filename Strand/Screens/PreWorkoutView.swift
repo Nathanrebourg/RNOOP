@@ -44,7 +44,7 @@ struct PreWorkoutView: View {
                 VStack(spacing: NoopMetrics.space5) {
                     Button { showSportPicker = true } label: {
                         HStack(spacing: NoopMetrics.space1) {
-                            Text(WorkoutSource.displaySport(selectedSport).uppercased())
+                            Text(WorkoutSource.localizedSport(selectedSport).uppercased())
                                 .font(StrandFont.headline).tracking(1)
                             Image(systemName: "chevron.down")
                                 .font(StrandFont.footnote.weight(.semibold))

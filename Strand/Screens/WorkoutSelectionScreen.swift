@@ -43,7 +43,15 @@ struct WorkoutSelectionScreen: View {
     @FocusState private var searchFocused: Bool
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
-    private var filtered: [WorkoutCatalog.Sport] { WorkoutCatalog.matching(query) }
+    private var filtered: [WorkoutCatalog.Sport] {
+        let q = trimmedQuery.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppClock.activeLocale)
+        guard !q.isEmpty else { return WorkoutCatalog.all }
+        return WorkoutCatalog.all.filter { sport in
+            let en = sport.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppClock.activeLocale)
+            let loc = WorkoutSource.localizedSport(sport.name).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppClock.activeLocale)
+            return en.contains(q) || loc.contains(q)
+        }
+    }
     private var recentSports: [WorkoutCatalog.Sport] {
         RecentSportsPrefs.recent().compactMap { WorkoutCatalog.sport(named: $0) }
     }
@@ -186,7 +194,7 @@ struct RecentWorkoutChip: View {
         Button(action: onTap) {
             HStack(spacing: NoopMetrics.space2) {
                 WorkoutTypeIcon(workoutType: sport.name, size: 18, weight: .semibold, color: accent)
-                Text(sport.name)
+                Text(WorkoutSource.localizedSport(sport.name))
                     .font(StrandFont.subhead)
                     .foregroundStyle(StrandPalette.textPrimary)
                     .lineLimit(1)
@@ -222,7 +230,7 @@ struct WorkoutSelectionCard: View {
                     .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 VStack(alignment: .leading, spacing: NoopMetrics.space1) {
-                    Text(sport.name)
+                    Text(WorkoutSource.localizedSport(sport.name))
                         .font(StrandFont.title2)
                         .foregroundStyle(StrandPalette.textPrimary)
                         .multilineTextAlignment(.leading)

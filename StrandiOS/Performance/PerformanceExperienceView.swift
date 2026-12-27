@@ -1506,7 +1506,7 @@ struct PerformanceExperienceView: View {
                 NavigationLink(value: TabRoute.performanceWorkout(start: row.startTs, source: row.source)) {
                     PerformanceActivityCard(badge: PerformanceFormat.effort(row.strain),
                                             badgeColor: PerformanceActivityStyle.workoutPill, symbol: sportSymbol(row.sport),
-                                            title: WorkoutSource.displaySport(row.sport),
+                                            title: WorkoutSource.localizedSport(row.sport),
                                             start: PerformanceFormat.clock(row.startTs), end: PerformanceFormat.clock(row.endTs))
                 }.buttonStyle(.plain)
             }
