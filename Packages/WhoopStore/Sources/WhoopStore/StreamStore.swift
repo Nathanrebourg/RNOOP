@@ -909,6 +909,11 @@ extension WhoopStore {
         }
     }
 
+    /// Rename a table, so that reading it throws the way a protected file does on a locked phone. Test-only.
+    public func renameTableForTest(_ table: String, to name: String) async throws {
+        try syncWrite { db in try db.execute(sql: "ALTER TABLE \(table) RENAME TO \(name)") }
+    }
+
     /// Every STORED R-R row for a device as `(ts, tsSuspect)`, bypassing the scoring read's filter — so a
     /// test can assert which rows were quarantined AND that none were deleted. Test-only (#1073).
     public func rrSuspectRowsForTest(deviceId: String) async throws -> [(ts: Int, tsSuspect: Int?)] {

@@ -120,17 +120,17 @@ extension WhoopStore {
     /// the `(deviceId, ts)` primary key (one seek per distinct id, never a table walk). Used to find the id
     /// a strap's samples were actually banked under when it differs from the registry's.
     public func hrDeviceIds() async throws -> [String] {
-        try syncRead { db in
-            try String.fetchAll(db, sql: """
-                WITH RECURSIVE ids(d) AS (
-                    SELECT MIN(deviceId) FROM hrSample
-                    UNION ALL
-                    SELECT (SELECT MIN(deviceId) FROM hrSample WHERE deviceId > ids.d) FROM ids WHERE ids.d IS NOT NULL
-                )
-                SELECT d FROM ids WHERE d IS NOT NULL
-                """)
-        }
+        try syncRead { db in try String.fetchAll(db, sql: Self.hrDeviceIdsSQL) }
     }
+
+    static let hrDeviceIdsSQL = """
+        WITH RECURSIVE ids(d) AS (
+            SELECT MIN(deviceId) FROM hrSample
+            UNION ALL
+            SELECT (SELECT MIN(deviceId) FROM hrSample WHERE deviceId > ids.d) FROM ids WHERE ids.d IS NOT NULL
+        )
+        SELECT d FROM ids WHERE d IS NOT NULL
+        """
 
     /// Whether `deviceId` has ANY heart rate in the window, as a scalar EXISTS rather than a row.
     ///
@@ -214,43 +214,10 @@ extension WhoopStore {
     /// `v3` also witnesses authoritative WHOOP 5 RR promotions and registry-only source-policy changes.
     /// The version changes the persisted watermark once so the normal recent window is recomputed.
     /// Older persisted scores remain until explicitly rescored; raw legacy intervals stay on disk.
+    ///
+    /// Built from `rawStoreMark()`, which a scoring pass takes anyway to know which nights to check.
     public func analysisFingerprint() async throws -> String {
-        try syncRead { db in
-            guard let row = try Row.fetchOne(db, sql: """
-                SELECT
-                  (SELECT COUNT(*) FROM hrSample) AS hc,
-                  (SELECT COALESCE(MAX(ts), 0) FROM hrSample) AS hm,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM ppgHrSample) AS p,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM rrInterval) AS r,
-                  (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 5
-                     AND (tsSuspect IS NULL OR tsSuspect <> 1)) AS w5,
-                  (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 7
-                     AND (tsSuspect IS NULL OR tsSuspect <> 1)) AS w7,
-                  (SELECT COUNT(*) FROM rrInterval WHERE srcChannel IN (5, 6, 7)) AS w5tagged,
-                  (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 8) AS w4history,
-                  (SELECT COALESCE(GROUP_CONCAT(identity, ';'), '') FROM
-                    (SELECT QUOTE(id) || ':' || QUOTE(brand) || ':' || QUOTE(model) || ':' || QUOTE(status) AS identity
-                     FROM pairedDevice ORDER BY id)) AS registry,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM respSample) AS x,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM gravitySample) AS g,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM sleepStateSample) AS s,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM event) AS e,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM spo2Sample) AS o,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM skinTempSample) AS t,
-                  (SELECT COALESCE(MAX(rowid), 0) FROM stepSample) AS z
-                """) else { return "" }
-            let hc: Int = row["hc"], hm: Int = row["hm"]
-            let keys = ["p", "r", "x", "g", "s", "e", "o", "t", "z"]
-            let tails = keys.map { key -> String in
-                let frontier: Int = row[key]
-                return key + String(frontier)
-            }
-            let historyCount: Int = row["w5"]
-            let registry: String = row["registry"]
-            return "v5|h\(hc):\(hm)|" + tails.joined(separator: "|")
-                + "|w5\(historyCount)|w7\(row["w7"] as Int)|tagged\(row["w5tagged"] as Int)"
-                + "|w4history\(row["w4history"] as Int)|registry\(registry)"
-        }
+        try await rawStoreMark().analysisFingerprint
     }
 
     /// Per-day, per-owner change detector for every scored stream that [hrFingerprint] does NOT witness.

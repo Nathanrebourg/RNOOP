@@ -204,6 +204,17 @@ final class DeviceRegistryStoreTests: XCTestCase {
         try dbq.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM hrSample WHERE deviceId = ?", arguments: [id]) ?? 0 }
     }
 
+    func testDayOwnersReturnsWhatDayOwnerDoesForEveryAssignedDay() throws {
+        let store = DeviceRegistryStore(dbQueue: try makeDB())
+        XCTAssertEqual(try store.dayOwners(), [:])
+        try store.setDayOwner(day: "2026-12-01", deviceId: "my-whoop", locked: true)
+        try store.setDayOwner(day: "2026-12-02", deviceId: "oura-1", locked: false)
+        try store.setDayOwner(day: "2026-12-02", deviceId: "oura-2", locked: true)
+        let all = try store.dayOwners()
+        XCTAssertEqual(all.keys.sorted(), ["2026-12-01", "2026-12-02"])
+        for (day, owner) in all { XCTAssertEqual(owner, try store.dayOwner(day)) }
+    }
+
     func testAdoptSerialRenamesWhenSerialIsNew() throws {
         let dbq = try makeDB(); let store = DeviceRegistryStore(dbQueue: dbq)
         let cbuuid = "oura-4DD70E24", serial = "oura-2H3B2405003655"

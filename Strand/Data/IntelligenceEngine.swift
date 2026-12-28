@@ -84,6 +84,9 @@ final class IntelligenceEngine: ObservableObject {
     /// In-memory and per-process exactly like `dayScanCache`; see `StepsMotionCache` for why this one needs
     /// no config signature. Pruned to the calibration window each pass so it cannot grow without bound.
     private var stepsMotionCache: [String: (key: String, motion: Double)] = [:]
+    /// What the last pass proved about the days in `dayScanCache` and `stepsMotionCache`, so the next one reads only
+    /// those a new raw row reaches. See `ProvenDays`. Not private only so a test can age it.
+    var provenDays: ProvenDays?
     /// The scoring-config signature the `dayScanCache` entries were produced under (profile / baselines1 /
     /// tz / sleep need+consistency / habitual midsleep / stager toggles). Those feed `analyzeDay` but are
     /// pass-global, not in the per-day key, so when the current pass's signature differs every cached scan is
@@ -873,8 +876,9 @@ final class IntelligenceEngine: ObservableObject {
         // Timed, with the per-day checks further down: on a large store a pass that re-scores one night still
         // spends seconds proving the others are current, and no line said so. Uptime, like the pass itself.
         let storeCheckStart = DispatchTime.now().uptimeNanoseconds
-        let wmKey = (try? await store.analysisFingerprint()) ?? ""
-        let storeCheckNanos = DispatchTime.now().uptimeNanoseconds &- storeCheckStart
+        let rawMark = try? await store.rawStoreMark()
+        let wmKey = rawMark?.analysisFingerprint ?? ""
+        var storeCheckNanos = DispatchTime.now().uptimeNanoseconds &- storeCheckStart
         // #1538: read the stored watermark ONCE for both gates and the attribution line below. There is no
         // suspension point between them, so the three reads this replaces could not disagree — but the log
         // line asserting `newData` and the gate deciding whether to run must be the SAME comparison by
@@ -1026,6 +1030,22 @@ final class IntelligenceEngine: ObservableObject {
             diagnosticSink?(AnalyticsEngine.registryUnavailableLine(importedDeviceId: deviceId), nil)
         }
         let regActiveId = (try? registry.activeDeviceId()) ?? deviceId
+        // Since `rawMark` was read: the pass was suspended in between, and a strap that connects then can change its
+        // model or which one is active. An empty list is a failed read, which says nothing either way.
+        let registryChanged = !regDevices.isEmpty && rawMark?.matchesRegistry(regDevices) == false
+        // Read, and the same all three times. Otherwise the owners below rest on a fallback, or on a registry that
+        // `rawMark` does not hold, and prove nothing.
+        let registryRead = !regDevices.isEmpty && !registryChanged
+            && regActiveId == (regDevices.first { $0.status == .active }?.id ?? deviceId)
+
+        // Which cached days, nights and motion days alike, have to be read again.
+        let dayCheckStart = DispatchTime.now().uptimeNanoseconds
+        let dayCheck = await cachedDayCheck(rawMark, registryChanged: registryChanged,
+                                            asked: force && !skipIfUnchanged, store: store)
+        storeCheckNanos &+= DispatchTime.now().uptimeNanoseconds &- dayCheckStart
+        let proven = provenDays
+        let fullCheckAt: Date
+        if case .reached = dayCheck, let proven { fullCheckAt = proven.fullCheckAt } else { fullCheckAt = Date() }
 
         // Floor `now` to LOCAL midnight (#277) so each `dayStart` lands on a local-day boundary and the
         // day keys are LOCAL calendar days, consistent with the dashboard's local "today" lookup. A
@@ -1184,8 +1204,9 @@ final class IntelligenceEngine: ObservableObject {
         }
         let inDayScanCache = dayScanCache
 
-        let (scanned, skippedDayLines, updatedDayScanCache, recoveryLabQualities, nightCheckNanos):
-            ([DayScan], [String], [String: (key: String, scan: DayScan)], [String: QualityRecovery.Quality], UInt64) = await Task.detached(priority: .utility) {
+        let (scanned, skippedDayLines, updatedDayScanCache, recoveryLabQualities, nightCheckNanos, provenNights, nightsLeftAlone):
+            ([DayScan], [String], [String: (key: String, scan: DayScan)], [String: QualityRecovery.Quality], UInt64,
+             [String: ProvenDays.Day], Int) = await Task.detached(priority: .utility) {
             var out: [DayScan] = []
             var labQualities: [String: QualityRecovery.Quality] = [:]
             // Days skipped below (too few HR samples) never get a DayScan, so this diagnostic can't ride
@@ -1248,10 +1269,19 @@ final class IntelligenceEngine: ObservableObject {
                 try? await store.hrSamples(deviceId: o, from: f, to: t, limit: StreamReadCap.hr)
             }
             // NROOP: ids the strap's samples may be banked under besides the day's owner (see `SiblingStreamMerge`).
-            let siblingStoreIds = (try? await store.hrDeviceIds()) ?? []
+            let storeIdsRead = try? await store.hrDeviceIds()
+            let siblingStoreIds = storeIdsRead ?? []
             let siblingRegWhoop = regDevices.filter(SourceIdentity.isWhoop).map(\.id)
             let siblingRegOther = regDevices.filter { !SourceIdentity.isWhoop($0) }.map(\.id)
-            let activeWhoop5RR = (try? await store.isWhoop5RRSource(deviceId: regActiveId)) ?? true
+            let activeRRRead = try? await store.isWhoop5RRSource(deviceId: regActiveId)
+            let activeWhoop5RR = activeRRRead ?? true
+            // What this pass proves for the next one. A read that fails counts as "nothing there" below and the night
+            // is scored on that guess, as it always was, but a guess is not a proof.
+            let passRead = registryRead && storeIdsRead != nil && activeRRRead != nil
+            let assignedOwners = try? registry.dayOwners()
+            let nightSwitches = "\(activeWhoop5RR)|\(effortCadenceActive)"
+            var provenNights: [String: ProvenDays.Day] = [:]
+            var nightsLeftAlone = 0
             let rrWindow = SlidingStreamWindow<RRInterval>(tsOf: { $0.ts }, limit: StreamReadCap.rr) { o, f, t in
                 try? await store.rrIntervals(deviceId: o, from: f, to: t, limit: StreamReadCap.rr,
                                             unlabelledAliasOfWhoop5: activeWhoop5RR && o == Repository.whoopSource)
@@ -1277,6 +1307,21 @@ final class IntelligenceEngine: ObservableObject {
                 let to = Self.sleepReadWindowEnd(dayStart: dayStart,
                                                  nowLocalMidnight: nowLocalMidnight,
                                                  now: now)
+
+                // Proven by an earlier pass, as it still stands, and out of reach of every row added since: current
+                // without a read. The whole of the check below would come to the same key.
+                let window = from...to
+                if offset > 0, let cached = dayScanCacheLocal[day], let assignedOwners {
+                    let night = ProvenDays.Day(window: window, assignedOwner: assignedOwners[day]?.deviceId,
+                                               switches: nightSwitches)
+                    if dayCheck.leavesAlone(night, provenAs: proven?.nights[day]) {
+                        out.append(cached.scan)
+                        dayCacheReused += 1
+                        nightsLeftAlone += 1
+                        provenNights[day] = night
+                        continue
+                    }
+                }
 
                 let checkStart = DispatchTime.now().uptimeNanoseconds
                 // I2: pick the single device that owns this day, and read ITS streams below. With one device
@@ -1308,16 +1353,20 @@ final class IntelligenceEngine: ObservableObject {
                 // NROOP: sibling ids holding raw HR for this window (the strap banked part of the night under
                 // another id than the owner's). Counts only; folded into the day-cache key below.
                 var siblingsWithData: [(id: String, count: Int, maxTs: Int)] = []
+                var nightRead = passRead && resolvedOwner.sure
                 for sid in SiblingStreamMerge.candidateIds(owner: owner, registeredWhoop: siblingRegWhoop,
                                                            registeredOther: siblingRegOther,
                                                            storeIds: siblingStoreIds,
                                                            legacyIds: [Repository.whoopSource, ownerFallbackId]) {
-                    if let fp = try? await store.hrFingerprint(deviceId: sid, from: from, to: to), fp.count > 0 {
-                        siblingsWithData.append((sid, fp.count, fp.maxTs))
+                    guard let fp = try? await store.hrFingerprint(deviceId: sid, from: from, to: to) else {
+                        nightRead = false
+                        continue
                     }
+                    if fp.count > 0 { siblingsWithData.append((sid, fp.count, fp.maxTs)) }
                 }
                 let siblingKey = siblingsWithData.map { "\($0.id):\($0.count):\($0.maxTs)" }.joined(separator: ",")
                 var dayCacheKey: String? = nil
+                var provable: ProvenDays.Day?
                 // The newest opt-in sleep/stress comparisons read history or completed windows and are never cached.
                 // Bypass only this day's reuse so activation/history updates cannot serve a stale report.
                 if dayCacheEligible, dayStart != nowLocalMidnight,   // NROOP: today is always re-scored so its sleep-detect diagnostic is emitted
@@ -1359,6 +1408,12 @@ final class IntelligenceEngine: ObservableObject {
                             hrvWindowDetail: hrvTraceActive && dayStart == nowLocalMidnight,
                             effortCadenceTrace: effortCadenceActive)
                         dayCacheKey = key
+                        // Not a 4.0's night: its key holds the anchor learned from the whole window's skin samples,
+                        // which rows far outside this night can move.
+                        if nightRead, ownerFamily == .whoop5 {
+                            provable = ProvenDays.Day(window: window, assignedOwner: resolvedOwner.assigned ? owner : nil,
+                                                      switches: nightSwitches)
+                        }
                         if dayScanCacheLocal[day] == nil {
                             // No entry at all: a first pass, a night new to the window, or a cache just
                             // dropped wholesale. Counted so a total miss always carries a cause.
@@ -1368,6 +1423,7 @@ final class IntelligenceEngine: ObservableObject {
                             if cached.key == key {
                                 out.append(cached.scan)
                                 dayCacheReused += 1
+                                provenNights[day] = provable
                                 nightCheckNanos &+= DispatchTime.now().uptimeNanoseconds &- checkStart
                                 continue
                             }
@@ -2030,6 +2086,7 @@ final class IntelligenceEngine: ObservableObject {
                 // days `continue`d above and never reach here, so the cache only ever holds fresh scans.
                 if let key = dayCacheKey {
                     dayScanCacheLocal[day] = (key: key, scan: scan)
+                    provenNights[day] = provable
                     dayCacheCacheable += 1
                 }
                 out.append(scan)
@@ -2077,11 +2134,13 @@ final class IntelligenceEngine: ObservableObject {
                 rrTruncated: rrWindow.truncatedReads,
                 hrOwnerFlips: hrWindow.ownerFlips, rrOwnerFlips: rrWindow.ownerFlips,
                 hrReuseOff: hrWindow.reuseOffReads, rrReuseOff: rrWindow.reuseOffReads))
-            return (out, skippedDayLines, dayScanCacheLocal, labQualities, nightCheckNanos)
+            return (out, skippedDayLines, dayScanCacheLocal, labQualities, nightCheckNanos, provenNights, nightsLeftAlone)
         }.value
         // #1005: write the loop's updated reuse cache back to the (main-actor) stored property. The pass ran
         // to completion above (`.value` awaited), so there is no concurrent access.
         dayScanCache = updatedDayScanCache
+        // Together with the cache it vouches for: the pass can still stop before its end.
+        provenDays = rawMark.map { ProvenDays(mark: $0, fullCheckAt: fullCheckAt, nights: provenNights) }
         // #1538: the pass after the day loop was never measured. The cost line above brackets the loop and
         // is emitted the moment it returns, so a pass whose time went somewhere later reported a small
         // prep/score and no account of the rest — which is where the steps calibration was re-folding sixty
@@ -2946,8 +3005,9 @@ final class IntelligenceEngine: ObservableObject {
             }
         }
         let inStepsMotionCache = stepsMotionCache
-        let (refStepsByDay, motionByDay, updatedStepsMotionCache, stepsMotionLogLine, motionCheckNanos):
-            ([String: Double], [String: Double], [String: (key: String, motion: Double)], String, UInt64) =
+        let (refStepsByDay, motionByDay, updatedStepsMotionCache, stepsMotionLogLine, motionCheckNanos, provenMotion, motionLeftAlone):
+            ([String: Double], [String: Double], [String: (key: String, motion: Double)], String, UInt64,
+             [String: ProvenDays.Day], Int) =
             await Task.detached(priority: .utility) {
             // Phone reference steps per day, from the apple-health daily rows (steps > 0 only).
             // #693: read `appleDaily`, NOT `dailyMetrics`. Apple-Health import writes the phone step count into
@@ -2971,15 +3031,30 @@ final class IntelligenceEngine: ObservableObject {
             var motionFolded = 0
             var motionCheckNanos: UInt64 = 0
             var motionWindow: Set<String> = []
+            let assignedOwners = try? registry.dayOwners()
+            var provenMotion: [String: ProvenDays.Day] = [:]
+            var motionLeftAlone = 0
             for off in 0..<stepsCalDays {
                 let dayMid = Self.midnightLocal(nowLocalMidnight - off * 86_400, offsetSec: tzOffset)
                 let dayEnd = dayMid + 86_400 - 1
                 let dayKey = AnalyticsEngine.dayString(dayMid, offsetSec: tzOffset)
                 motionWindow.insert(dayKey)
+                // As for the nights: a past day an earlier pass proved, that no new row reaches.
+                if off > 0, let cached = motionCacheLocal[dayKey], let assignedOwners {
+                    let day = ProvenDays.Day(window: dayMid...dayEnd, assignedOwner: assignedOwners[dayKey]?.deviceId)
+                    if dayCheck.leavesAlone(day, provenAs: proven?.motion[dayKey]) {
+                        if cached.motion > 0 { motion[dayKey] = cached.motion }
+                        motionReused += 1
+                        motionLeftAlone += 1
+                        provenMotion[dayKey] = day
+                        continue
+                    }
+                }
                 let checkStart = DispatchTime.now().uptimeNanoseconds
-                let owner = await Self.resolveDayOwner(day: dayKey, from: dayMid, to: dayEnd, store: store,
-                                                       devices: regDevices, activeId: regActiveId,
-                                                       registry: registry, fallbackDeviceId: stepsFallbackId)
+                let resolvedOwner = await Self.resolveDayOwnerExplained(day: dayKey, from: dayMid, to: dayEnd, store: store,
+                                                                        devices: regDevices, activeId: regActiveId,
+                                                                        registry: registry, fallbackDeviceId: stepsFallbackId)
+                let owner = resolvedOwner.owner
                 // A witness that could not be READ is not a witness. `(0, 0)` would be indistinguishable
                 // from a genuinely empty day, so a failed aggregate could serve a stale zero for a day that
                 // has since gained gravity. On a nil fingerprint the cache is bypassed in both directions:
@@ -2989,9 +3064,11 @@ final class IntelligenceEngine: ObservableObject {
                 let key = fp.map { StepsMotionCache.cacheKey(owner: owner, gravityCount: $0.count,
                                                              gravityMaxTs: $0.maxTs) }
                 let m: Double
+                var confirmed = false
                 if let key, let cached = motionCacheLocal[dayKey], cached.key == key {
                     m = cached.motion
                     motionReused += 1
+                    confirmed = true
                 } else {
                     // nil is a FAILED read; `[]` is a day that genuinely banked nothing. The old code
                     // collapsed both to zero, which cost one pass. Caching would make it cost every pass
@@ -3005,7 +3082,14 @@ final class IntelligenceEngine: ObservableObject {
                     // would leave every unworn gap re-reading its whole stream on every pass to rediscover
                     // that it is empty, which is most of the window on the sparse libraries this is worst
                     // for. A zero that only means "we could not look" is not cached.
-                    if let key, gravRead != nil { motionCacheLocal[dayKey] = (key: key, motion: m) }
+                    if let key, gravRead != nil {
+                        motionCacheLocal[dayKey] = (key: key, motion: m)
+                        confirmed = true
+                    }
+                }
+                if confirmed, registryRead, resolvedOwner.sure {
+                    provenMotion[dayKey] = ProvenDays.Day(window: dayMid...dayEnd,
+                                                          assignedOwner: resolvedOwner.assigned ? owner : nil)
                 }
                 // Unchanged: only a positive volume becomes a calibration/estimation input. The cache holds
                 // the fold, this holds the filter, so `motionByDay` is byte-identical to the old loop's — and
@@ -3015,9 +3099,10 @@ final class IntelligenceEngine: ObservableObject {
             motionCacheLocal = motionCacheLocal.filter { motionWindow.contains($0.key) }
             let motionLog = StepsMotionCache.logLine(reused: motionReused, folded: motionFolded,
                                                      size: motionCacheLocal.count)
-            return (refSteps, motion, motionCacheLocal, motionLog, motionCheckNanos)
+            return (refSteps, motion, motionCacheLocal, motionLog, motionCheckNanos, provenMotion, motionLeftAlone)
         }.value
         stepsMotionCache = updatedStepsMotionCache
+        provenDays?.motion = provenMotion
         // Write the pruned cache back, only when it moved. `serialize` renders sorted, so a pass that reused
         // every day produces the string already stored and skips the write entirely.
         let stepsMotionPayload = StepsMotionCache.serialize(stepsMotionCache)
@@ -3042,6 +3127,10 @@ final class IntelligenceEngine: ObservableObject {
             (name: "nights", seconds: Double(nightCheckNanos) / 1_000_000_000),
             (name: "motion", seconds: Double(motionCheckNanos) / 1_000_000_000),
         ]), nil)
+        // Beside its cost, how many of those days were read at all, and what made the pass read the rest.
+        diagnosticSink?(dayCheck.logLine(
+            nights: .init(fast: nightsLeftAlone, full: maxDays - 1 - nightsLeftAlone),
+            motion: .init(fast: motionLeftAlone, full: stepsCalDays - 1 - motionLeftAlone), offsetSec: tzOffset), nil)
         // #1816: persist whether the strap has banked ANY motion in the calibration scan window, so the
         // Today tile can distinguish "Need N more phone-step days" (motion exists, phone half missing)
         // from "No motion synced yet" (the motion half is the blocker, and no number of phone-step days
@@ -3303,6 +3392,23 @@ final class IntelligenceEngine: ObservableObject {
         if !Task.isCancelled { onPersisted?() }
     }
 
+    /// Which cached days this pass has to read again. An earlier proof holds only while the store can vouch that raw
+    /// rows were merely added between its mark and `mark`, the registry has not changed since `mark`, and
+    /// `fullCheckInterval` has not passed.
+    private func cachedDayCheck(_ mark: RawStoreMark?, registryChanged: Bool, asked: Bool,
+                                store: WhoopStore) async -> CachedDayCheck {
+        guard let mark else { return .all(.unreadable) }
+        // First, because it also says why this pass will prove nothing.
+        if registryChanged { return .all(.changed) }
+        guard let provenDays else { return .all(.launch) }
+        if asked { return .all(.asked) }
+        // Negative once the clock was set back, which says nothing about how long it has been.
+        let age = Date().timeIntervalSince(provenDays.fullCheckAt)
+        guard age >= 0, age < CachedDayCheck.fullCheckInterval else { return .all(.sixHours) }
+        guard let span = try? await store.appendedSpan(since: provenDays.mark, to: mark) else { return .all(.rewrite) }
+        return .reached(by: span)
+    }
+
     /// UserDefaults key for the #836 idle-tick gate: the complete raw-analysis fingerprint the last completed
     /// `analyzeRecent` scored against. A non-forced tick whose current fingerprint equals this skips the
     /// 21-day rescore; cleared implicitly by any scoring-stream insert (the fingerprint moves), so it self-heals.
@@ -3352,22 +3458,32 @@ final class IntelligenceEngine: ObservableObject {
     /// `resolveDayOwner` plus, when several live WHOOP rows competed on coverage, the one-line account of
     /// that choice (picked id + each row's HR count in the window). The line is a value, not a sink, so the
     /// detached scan loop can carry it with its other per-pass lines.
+    ///
+    /// `assigned`: the day was given to this owner explicitly. `sure`: every read behind the choice succeeded; a
+    /// failed one counts as "no rows", so the owner is then a guess that must not be remembered as a fact.
     nonisolated static func resolveDayOwnerExplained(day: String, from: Int, to: Int, store: WhoopStore,
                                                      devices: [PairedDevice], activeId: String,
                                                      registry: DeviceRegistryStore,
-                                                     fallbackDeviceId: String) async -> (owner: String, line: String?) {
+                                                     fallbackDeviceId: String) async
+        -> (owner: String, line: String?, assigned: Bool, sure: Bool) {
         // A locked override wins outright and skips the presence checks entirely. Timed because it runs on
         // EVERY call, ahead of any presence probe, and the first cut of this instrumentation counted only
         // the probe: that reported the cheap half of owner resolution while a warm pass still had seconds
         // unaccounted for. See `StoreProbeRecorder`.
         let lockedStarted = DispatchTime.now().uptimeNanoseconds
-        let lockedOwner = (try? registry.dayOwner(day))?.deviceId
+        var sure = true
+        func orGuess<T>(_ read: T?, _ guess: T) -> T {
+            if read == nil { sure = false }
+            return read ?? guess
+        }
+        var lockedOwner: String?
+        do { lockedOwner = try registry.dayOwner(day)?.deviceId } catch { sure = false }
         StoreProbeRecorder.record(.dayOwner, nanos: DispatchTime.now().uptimeNanoseconds &- lockedStarted)
         if let lockedOwner {
-            return (lockedOwner, nil)
+            return (lockedOwner, nil, true, true)
         }
         // No registry rows (shouldn't happen , v15 seeds one , but be safe): keep the legacy id.
-        guard !devices.isEmpty else { return (fallbackDeviceId, nil) }
+        guard !devices.isEmpty else { return (fallbackDeviceId, nil, false, sure) }
 
         // #970: the default single-WHOOP install has exactly one device that IS the fallback id, so
         // the owner is a foregone conclusion — the resolver returns that id whether or not it has data in
@@ -3377,7 +3493,7 @@ final class IntelligenceEngine: ObservableObject {
         // guard is deliberately `== fallbackDeviceId`: a lone IMPORT device whose id differs would NOT be
         // byte-identical (no-data -> fallback, not its own id), so it must still take the probe path.
         if devices.count == 1, devices[0].id == fallbackDeviceId {
-            return (fallbackDeviceId, nil)
+            return (fallbackDeviceId, nil, false, sure)
         }
 
         // Probe in PRIORITY ORDER and stop at the first candidate that has data.
@@ -3422,18 +3538,20 @@ final class IntelligenceEngine: ObservableObject {
         if liveWhoops.count > 1, ranked.first.map({ whoopIds.contains($0.id) }) ?? false {
             var counts: [(deviceId: String, hrRows: Int)] = []
             for c in liveWhoops {
-                let n = (try? await store.hrFingerprint(deviceId: c.id, from: from, to: to).count) ?? 0
+                let n = orGuess(try? await store.hrFingerprint(deviceId: c.id, from: from, to: to).count, 0)
                 counts.append((c.id, n))
             }
             if let best = DayOwnerResolver.mostCovered(counts) {
                 return (best, "dayOwner coverage day=\(day) picked=\(best) "
-                              + counts.map { "\($0.deviceId)=\($0.hrRows)" }.joined(separator: " "))
+                              + counts.map { "\($0.deviceId)=\($0.hrRows)" }.joined(separator: " "), false, sure)
             }
         }
         for c in ranked {
-            if (try? await store.hasHrInWindow(deviceId: c.id, from: from, to: to)) == true { return (c.id, nil) }
+            if orGuess(try? await store.hasHrInWindow(deviceId: c.id, from: from, to: to), false) {
+                return (c.id, nil, false, sure)
+            }
         }
-        return (fallbackDeviceId, nil)
+        return (fallbackDeviceId, nil, false, sure)
     }
 
     /// The strap family that wrote `owner`'s skin-temp rows (#938), so the nightly funnel converts the raw

@@ -352,6 +352,10 @@ Helpers namespace the `name`: `highwater:<stream>` (upload/forward-only highwate
 `read:<stream>` (pull cursor). The distinct prefixes keep the two cursor families from colliding
 for the same stream.
 
+`rawRewrites` is a counter, not a timestamp: every operation that deletes raw rows or moves them to
+another device id bumps it in the same transaction (`RawStoreMark.swift`). Freed rowids are handed out
+again, so without it a store that lost rows and gained others looks as if it had only grown.
+
 ---
 
 ## Metric caches
