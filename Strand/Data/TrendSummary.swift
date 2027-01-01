@@ -135,3 +135,63 @@ struct TrendSummary: Equatable {
         return now == before + 1
     }
 }
+
+/// The time axis of a trend, in whole local days: a bar covers its day from midnight to midnight, so an axis that ran
+/// from noon to noon cut half of the first and the last one.
+struct TrendAxis: Equatable {
+    /// Below this many days on screen, a month has no room for its name.
+    static let minimumMonthDays = 12
+
+    let start: Date
+    /// Midnight after the last day.
+    let end: Date
+    /// What to name, by its middle: every day of a week, one day in seven of a month (the newest always), and each month
+    /// of a longer view.
+    let labels: [Date]
+
+    static func build(context: PerformanceContext) -> TrendAxis? {
+        let calendar = Calendar.current
+        func noon(_ offset: Int) -> Date? { PerformanceSnapshotModel.localNoon(context.shiftedDay(by: offset)) }
+        guard let first = noon(1 - context.windowDays), let after = noon(1) else { return nil }
+        let start = calendar.startOfDay(for: first), end = calendar.startOfDay(for: after)
+        var labels: [Date] = []
+        if context.windowDays <= TrendSummary.longestTypicalWindow {
+            let step = context.windowDays <= 7 ? 1 : 7
+            labels = stride(from: 0, to: context.windowDays, by: step).reversed().compactMap { noon(-$0) }
+        } else {
+            var month = calendar.dateInterval(of: .month, for: start)
+            while let shown = month, shown.start < end {
+                let from = max(shown.start, start), to = min(shown.end, end)
+                if to.timeIntervalSince(from) >= Double(minimumMonthDays) * 86_400 - 7_200 {      // less an hour or two of clock change
+                    labels.append(from.addingTimeInterval(to.timeIntervalSince(from) / 2))
+                }
+                month = calendar.dateInterval(of: .month, for: shown.end)
+            }
+        }
+        return TrendAxis(start: start, end: end, labels: labels)
+    }
+
+    /// The months whose figures can be written over their line without running into another's. `days` is how wide each
+    /// text is, in days of this axis. Full months are served first: one that has just begun, or was hardly measured, is
+    /// a line too short to write over.
+    func monthsWithRoom(_ months: [TrendSummary.Month], days: [Double]) -> Set<String> {
+        func position(_ date: Date) -> Double { date.timeIntervalSince(start) / 86_400 }
+        let width = position(end)
+        var taken: [ClosedRange<Double>] = []
+        var found: Set<String> = []
+        let longestFirst = months.indices.sorted {
+            let a = months[$0].end.timeIntervalSince(months[$0].start), b = months[$1].end.timeIntervalSince(months[$1].start)
+            return a == b ? $0 < $1 : a > b
+        }
+        for index in longestFirst where index < days.count {
+            let half = max(0, days[index]) / 2
+            let middle = (position(months[index].start) + position(months[index].end)) / 2
+            let centre = min(max(middle, half), width - half)          // the text stays inside the chart
+            let span = (centre - half)...(centre + half)
+            guard !taken.contains(where: { $0.overlaps(span) }) else { continue }
+            taken.append(span)
+            found.insert(months[index].id)
+        }
+        return found
+    }
+}

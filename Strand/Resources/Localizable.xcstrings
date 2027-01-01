@@ -1,6 +1,13 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Weekly trends": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Weekly trends"}}, "fr": {"stringUnit": {"state": "translated", "value": "Tendances de la semaine"}}}},
+    "Breakdown (days)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Breakdown (days)"}}, "fr": {"stringUnit": {"state": "translated", "value": "Répartition (en jours)"}}}},
+    "All out": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "All out"}}, "fr": {"stringUnit": {"state": "translated", "value": "Maximal"}}}},
+    "Strenuous": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Strenuous"}}, "fr": {"stringUnit": {"state": "translated", "value": "Intense"}}}},
+    "Green": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Green"}}, "fr": {"stringUnit": {"state": "translated", "value": "Vert"}}}},
+    "Yellow": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Yellow"}}, "fr": {"stringUnit": {"state": "translated", "value": "Jaune"}}}},
+    "Red": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Red"}}, "fr": {"stringUnit": {"state": "translated", "value": "Rouge"}}}},
     "Activity strain": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Activity strain"}}, "fr": {"stringUnit": {"state": "translated", "value": "Effort de l’activité"}}}},
     "Activity steps": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Activity steps"}}, "fr": {"stringUnit": {"state": "translated", "value": "Pas de l’activité"}}}},
     "Key statistics": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Key statistics"}}, "fr": {"stringUnit": {"state": "translated", "value": "Statistiques clés"}}}},

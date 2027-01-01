@@ -1,8 +1,8 @@
 #if os(iOS)
 import SwiftUI
 
-/// Loads what the Sleep and Effort pages compare today with, and keeps the past days' zone minutes up to date while
-/// Home or Effort is on screen. A modifier of its own, so the page's own modifier chain does not grow.
+/// Loads what the Sleep and Effort pages compare today with and the week they draw, and keeps the past days' zone minutes
+/// up to date while Home or Effort is on screen. A modifier of its own, so the page's own modifier chain does not grow.
 struct PerformanceHistoryTasks: ViewModifier {
     let repo: Repository
     let domain: PerformanceContext.Domain
@@ -12,6 +12,8 @@ struct PerformanceHistoryTasks: ViewModifier {
     let revision: Int
     let refreshSeq: Int
     @Binding var averages: [String: Double]
+    /// The seven days ending on `day`, for the figures a WHOOP import stores and a strap-only install does not.
+    @Binding var week: [String: [ResolvedMetricPoint]]
 
     private var keys: [String] {
         switch domain {
@@ -25,8 +27,10 @@ struct PerformanceHistoryTasks: ViewModifier {
         content
             .task(id: "own|\(domain.rawValue)|\(repo.deviceId)|\(revision)|\(day)") {
                 guard !keys.isEmpty else { return }
-                let loaded = await PerformanceSnapshotModel.ownAverages(keys, before: day, repo: repo)
-                if !Task.isCancelled, averages != loaded { averages = loaded }
+                let loaded = await PerformanceSnapshotModel.ownHistory(keys, day: day, repo: repo)
+                guard !Task.isCancelled else { return }
+                if averages != loaded.averages { averages = loaded.averages }
+                if week != loaded.week { week = loaded.week }
             }
             .task(id: "zones|\(domain.rawValue)|\(refreshSeq)") {
                 guard domain == .today || domain == .effort else { return }

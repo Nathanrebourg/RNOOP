@@ -85,6 +85,12 @@ enum PerformanceFormat {
         let unit = descriptor.key == "resp_rate" ? String(localized: "breaths/min") : descriptor.unit == "steps" ? String(localized: "steps") : descriptor.unit
         return number(value, decimals: descriptor.decimals) + (unit.isEmpty ? "" : " " + unit)
     }
+    /// The same figure over a bar or a point, where only a percentage and a converted unit are written out.
+    static func compact(_ key: String, _ value: Double) -> String {
+        if key == "strain" || key.hasSuffix("_min") { return self.value(key, value) }
+        guard let descriptor = metric(PerformanceContext.canonicalMetric(key)) else { return number(value) }
+        return ["%", "kg", "°C"].contains(descriptor.unit) ? self.value(key, value) : number(value, decimals: descriptor.decimals)
+    }
 }
 
 struct DatedPerformanceScoreRing: View {
@@ -193,25 +199,31 @@ struct PerformanceTrendArrow: View {
     }
 }
 
-/// WHOOP's sleep bands: Optimal at 85 % and above, Sufficient from 70 %, Poor below.
-enum PerformanceBand {
-    case poor, sufficient, optimal
-    init?(percent: Double?) {
-        guard let percent, percent.isFinite else { return nil }
-        self = percent >= 85 ? .optimal : percent >= 70 ? .sufficient : .poor
-    }
+extension MetricBands.Band {
     var title: String {
         switch self {
-        case .poor: String(localized: "Poor")
-        case .sufficient: String(localized: "Sufficient")
         case .optimal: String(localized: "Optimal")
+        case .sufficient: String(localized: "Sufficient")
+        case .poor: String(localized: "Poor")
+        case .green: String(localized: "Green")
+        case .yellow: String(localized: "Yellow")
+        case .red: String(localized: "Red")
+        case .allOut: String(localized: "All out")
+        case .strenuous: String(localized: "Strenuous")
+        case .moderate: String(localized: "Moderate")
+        case .light: String(localized: "Light")
         }
     }
+    /// Good to bad for a score; one blue, stronger with the effort, which is neither.
     var color: Color {
         switch self {
-        case .poor: PerformanceDesign.recoveryLow
-        case .sufficient: PerformanceDesign.recoveryMedium
-        case .optimal: PerformanceDesign.recoveryHigh
+        case .optimal, .green: PerformanceDesign.recoveryHigh
+        case .sufficient, .yellow: PerformanceDesign.recoveryMedium
+        case .poor, .red: PerformanceDesign.recoveryLow
+        case .allOut: PerformanceDesign.effort
+        case .strenuous: PerformanceDesign.effort.opacity(0.7)
+        case .moderate: PerformanceDesign.effort.opacity(0.45)
+        case .light: PerformanceDesign.effort.opacity(0.25)
         }
     }
 }
@@ -226,7 +238,7 @@ struct PerformanceMeasureRow: View {
     var direction = 0
     var favorable: Bool? = nil
     /// Optional WHOOP-style band pill (Poor / Sufficient / Optimal).
-    var badge: PerformanceBand? = nil
+    var badge: MetricBands.Band? = nil
     /// Optional 7-day sparkline of real daily values (oldest first).
     var spark: [Double] = []
     var body: some View {

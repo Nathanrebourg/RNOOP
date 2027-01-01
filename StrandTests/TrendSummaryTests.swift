@@ -112,6 +112,72 @@ final class TrendSummaryTests: XCTestCase {
         XCTAssertEqual(summary.months.map(\.changePercent), [nil, nil])
     }
 
+    // MARK: - the axis
+
+    private func midnight(_ day: String) -> Date { Calendar.current.startOfDay(for: PerformanceSnapshotModel.localNoon(day)!) }
+
+    /// Each bar covers its day from midnight to midnight. From noon to noon, half of the first and last ones was cut.
+    func testTheAxisHoldsWholeDays() throws {
+        for window in [7, 30, 180] {                      // the clocks change on 25 October, inside all three
+            let axis = try XCTUnwrap(TrendAxis.build(context: context(window, day: "2026-10-28")))
+            XCTAssertEqual(axis.start, midnight(context(window, day: "2026-10-28").lowerBound))
+            XCTAssertEqual(axis.end, midnight("2026-10-29"))
+            XCTAssertTrue(axis.labels.allSatisfy { $0 > axis.start && $0 < axis.end })
+        }
+    }
+
+    func testLabelsSitUnderTheirDay() throws {
+        let noon = PerformanceSnapshotModel.localNoon
+        XCTAssertEqual(try XCTUnwrap(TrendAxis.build(context: context(7, day: "2026-10-28"))).labels,
+                       ["2026-10-22", "2026-10-23", "2026-10-24", "2026-10-25", "2026-10-26", "2026-10-27", "2026-10-28"].map(noon))
+        XCTAssertEqual(try XCTUnwrap(TrendAxis.build(context: context(30))).labels,
+                       ["2026-11-02", "2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30"].map(noon), "the newest day is always named")
+    }
+
+    /// 180 days to 8 December start on 12 June: both end months are cut, and only June keeps room for its name.
+    func testSixMonthsAreNamedOncePerMonthWithRoom() throws {
+        let labels = try XCTUnwrap(TrendAxis.build(context: context(180, day: "2026-12-08"))).labels
+        XCTAssertEqual(labels.map { Calendar.current.component(.month, from: $0) }, [6, 7, 8, 9, 10, 11])
+        XCTAssertEqual(Calendar.current.component(.day, from: labels[1]), 16, "in the middle of July")
+    }
+
+    // MARK: - monthly figures
+
+    private func months(_ values: [Int: Double], day: String) -> ([TrendSummary.Month], TrendAxis) {
+        (TrendSummary.build(readings: readings(values, day: day), context: context(180, day: day)).months,
+         TrendAxis.build(context: context(180, day: day))!)
+    }
+
+    func testFullMonthsCarryTheirFigures() {
+        let (all, axis) = months(constant(50, 0...179), day: "2026-11-30")
+        XCTAssertEqual(all.count, 6)
+        XCTAssertEqual(axis.monthsWithRoom(all, days: all.map { _ in 24 }), Set(all.map(\.id)))
+    }
+
+    /// Five days into December its line is a few points wide: the text would sit on November's.
+    func testAMonthJustStartedGivesWayToTheFullOneBesideIt() {
+        let (all, axis) = months(constant(50, 0...179), day: "2026-12-05")
+        XCTAssertEqual(all.last?.id, "2026-12")
+        let wide = axis.monthsWithRoom(all, days: all.map { _ in 24 })
+        XCTAssertFalse(wide.contains("2026-12"))
+        XCTAssertTrue(wide.isSuperset(of: ["2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]))
+        XCTAssertTrue(axis.monthsWithRoom(all, days: all.map { _ in 8 }).contains("2026-12"), "a short figure still fits")
+    }
+
+    /// Ten days into December the text would reach past the right edge. Kept inside, it lands on November's.
+    func testTextKeptInsideTheChartCountsWhereItLands() {
+        let (all, axis) = months(constant(50, 0...179), day: "2026-12-10")
+        XCTAssertFalse(axis.monthsWithRoom(all, days: all.map { _ in 19 }).contains("2026-12"))
+        XCTAssertTrue(axis.monthsWithRoom(all, days: all.map { _ in 14 }).contains("2026-12"))
+    }
+
+    /// Ten measured days in October and nothing beside them: there is room to write.
+    func testALoneShortMonthKeepsItsFigures() {
+        let (all, axis) = months(constant(50, 60...70), day: "2026-12-31")
+        XCTAssertEqual(axis.monthsWithRoom(all, days: all.map { _ in 24 }), Set(all.map(\.id)))
+        XCTAssertEqual(all.count, 1)
+    }
+
     // MARK: - good or bad
 
     func testAChangeIsGoodOrBadOnlyWhenTheMetricSaysSo() {

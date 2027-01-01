@@ -614,10 +614,19 @@ final class PerformanceSnapshotModel: ObservableObject {
 
     /// The 30-day averages behind "today vs. last 30 days" for those figures. At least 4 real days, like the others.
     static func ownAverages(_ keys: [String], before day: String, repo: Repository) async -> [String: Double] {
-        guard let context = PerformanceContext(day: day, domain: .today) else { return [:] }
-        return await ownSeries(keys, from: context.shiftedDay(by: -30), to: context.shiftedDay(by: -1), repo: repo)
-            .filter { $0.value.count >= 4 }
-            .compactMapValues { PerformanceContext.mean($0.map(\.value)) }
+        await ownHistory(keys, day: day, repo: repo).averages
+    }
+
+    /// Those averages, which leave `day` out, and the seven days ending on it, from one read.
+    static func ownHistory(_ keys: [String], day: String, repo: Repository) async
+        -> (averages: [String: Double], week: [String: [ResolvedMetricPoint]]) {
+        guard let context = PerformanceContext(day: day, domain: .today) else { return ([:], [:]) }
+        let series = await ownSeries(keys, from: context.shiftedDay(by: -30), to: day, repo: repo)
+        let averages = series.compactMapValues { points -> Double? in
+            let before = points.filter { $0.day < day }
+            return before.count >= 4 ? PerformanceContext.mean(before.map(\.value)) : nil
+        }
+        return (averages, series.mapValues { points in points.filter { context.contains($0.day) } })
     }
 
     /// Daily efficiency can be stored either as a fraction or an imported percentage.

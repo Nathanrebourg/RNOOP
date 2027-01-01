@@ -100,6 +100,29 @@ final class OwnFigureHistoryTests: XCTestCase {
         }
     }
 
+    /// The Sleep page draws its week beside its averages: each bar is the figure of that day's own page, and stops there.
+    func testTheWeekIsMadeOfEachDaysOwnFigure() async throws { try await week() }
+    @MainActor private func week() async throws {
+        let day = "2026-12-18", ctx = PerformanceContext(day: day, domain: .sleep)!
+        let (repo, _) = try await Self.make(Self.randomSessions(nights: 45, until: day, seed: 20_261_218))
+        let found = await PerformanceSnapshotModel.ownHistory(OwnSleepFigures.metrics, day: day, repo: repo)
+        let averages = await PerformanceSnapshotModel.ownAverages(OwnSleepFigures.metrics, before: day, repo: repo)
+        XCTAssertEqual(found.averages, averages)
+        XCTAssertEqual(found.averages.count, 4)
+        var measured = 0
+        for back in 0..<7 {
+            let date = ctx.shiftedDay(by: -back)
+            let page = await PerformanceSnapshotModel.capture(repo: repo, context: PerformanceContext(day: date, domain: .sleep)!)
+            for key in OwnSleepFigures.metrics {
+                let bar = found.week[key]?.first { $0.day == date }?.value
+                XCTAssertEqual(bar, page.value("sleep_debt_min") == nil ? nil : page.value(key), "\(key) \(date)")
+                if bar != nil { measured += 1 }
+            }
+        }
+        XCTAssertGreaterThan(measured, 16)
+        XCTAssertTrue(found.week.values.allSatisfy { $0.allSatisfy { ctx.contains($0.day) } }, "seven days, no more")
+    }
+
     func testAnImportedValueIsNeverReplaced() async throws { try await imported() }
     @MainActor private func imported() async throws {
         let day = "2026-12-30", ctx = PerformanceContext(day: day, domain: .today)!
