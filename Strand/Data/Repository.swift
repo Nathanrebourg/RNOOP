@@ -2981,7 +2981,8 @@ final class Repository: ObservableObject {
         return await workoutRows(from: middle - reach, to: middle + reach)
     }
 
-    func workoutRows(from lo: Int, to hi: Int) async -> [WorkoutRow] {
+    /// `measuresHeartRate: false` skips the per-workout heart-rate read, for callers that only need times and sports.
+    func workoutRows(from lo: Int, to hi: Int, measuresHeartRate: Bool = true) async -> [WorkoutRow] {
         guard let store = await ensureStore() else { return [] }
         // UNION every registered WHOOP + canonical (and computed siblings) so workouts banked before a
         // re-add remain visible alongside every retained strap's live workouts.
@@ -3014,7 +3015,7 @@ final class Repository: ObservableObject {
             deduped = WorkoutSource.dedupCrossSource(filtered)
         }
         let visible = deduped.sorted { $0.startTs > $1.startTs }
-        return await reconcileWorkoutHrWithTrace(visible, store: store)
+        return measuresHeartRate ? await reconcileWorkoutHrWithTrace(visible, store: store) : visible
     }
 
     /// DISPLAY-ONLY: reconcile each workout's shown Avg/Max HR with the strap trace that actually drives

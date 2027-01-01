@@ -270,6 +270,10 @@ final class PerformanceSnapshotModel: ObservableObject {
                 }
             }
         }
+        if scope == .trend, let metric = context.metric, ownMetrics.contains(metric) {
+            result.series.merge(await ownSeries([metric], from: TrendSummary.firstDay(for: context), to: context.day,
+                                                repo: repo)) { _, filled in filled }
+        }
         if scope == .full || context.metric == "sleep_restorative_min" {
             let deepByDay = Dictionary(uniqueKeysWithValues: (result.series["sleep_deep_min"] ?? []).map { ($0.day, $0) })
             let remByDay = Dictionary(uniqueKeysWithValues: (result.series["sleep_rem_min"] ?? []).map { ($0.day, $0) })
@@ -425,7 +429,7 @@ final class PerformanceSnapshotModel: ObservableObject {
             if !hasNightVitals(result.daily), let primary = main.max(by: { $0.endTs - $0.effectiveStartTs < $1.endTs - $1.effectiveStartTs }) {
                 nightlyVitals = await repo.performanceNightVitals(primary, day: context.day)
             }
-            await addDailyMeasurements(to: &result, repo: repo, sessions: sessions, habitual: habitual)
+            await addDailyMeasurements(to: &result, repo: repo, sessions: sessions)
         }
         if scope == .trend, context.metric != "skin_temp" { return result }
         var sourceRows = repo.vitalMetricRows.filter { $0.metric.day <= context.day }
@@ -506,37 +510,16 @@ final class PerformanceSnapshotModel: ObservableObject {
     }
 
     private static func addDailyMeasurements(to result: inout PerformanceSnapshot, repo: Repository,
-                                             sessions: [CachedSleepSession], habitual: Int?) async {
+                                             sessions: [CachedSleepSession]) async {
         let day = result.context.day
         let total = result.sleepSessions.reduce(0.0) { $0 + SleepView.creditedMinutes($1) }
         if total > 0 {
             addFallback(total, key: "sleep_total_min", to: &result, replace: result.sleepSessions.count > 1
                         || result.sleepSessions.contains { $0.userEdited })
         }
-        let lower = localNoon(day).flatMap { Calendar.current.date(byAdding: .day, value: -45, to: $0) }
-        let groups = SleepModel.navDays(navSessions: sessions.filter { session in
-            let wake = Date(timeIntervalSince1970: TimeInterval(session.endTs))
-            return Repository.localDayKey(wake) <= day && (lower.map { wake >= $0 } ?? true)
-        }).reversed()
-        let nighttime = groups.compactMap { group in
-            SleepView.mainNightGroup(group, habitualMidsleepSec: habitual).first
-        }
-        let history: [(day: String, totalSleepMin: Double?)] = groups.compactMap { group in
-            guard let first = group.first else { return nil }
-            let wakeDay = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(first.endTs)))
-            let asleep = group.reduce(0.0) { $0 + SleepView.creditedMinutes($1) }
-            return (wakeDay, asleep > 0 ? asleep : nil)
-        }
-        let prior = history.filter { $0.day < day }
-        let recordedHours = nighttime.compactMap { session -> Double? in
-            guard Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(session.endTs))) < day else { return nil }
-            let minutes = SleepView.creditedMinutes(session)
-            return minutes > 0 ? minutes / 60 : nil
-        }
-        let baseNeed = AnalyticsEngine.Rest.personalizedNeedHours(nightlyHours: recordedHours, age: nil)
-        if result.value("sleep_total_min") != nil || !recordedHours.isEmpty {
-            let priorDebt = SleepDebt.ledger(series: prior, needHours: baseNeed).magnitudeMin
-            addFallback(baseNeed * 60 + priorDebt, key: "sleep_need_min", to: &result)
+        guard let own = OwnSleepFigures.build(day: day, history: .init(sessions, firstDay: day)) else { return }
+        if result.value("sleep_total_min") != nil || own.recordedNights > 0 {
+            addFallback(own.needMinutes, key: "sleep_need_min", to: &result)
         }
         if let asleep = result.value("sleep_total_min"), let need = result.value("sleep_need_min"), need > 0 {
             let ratio = asleep / need * 100
@@ -547,21 +530,17 @@ final class PerformanceSnapshotModel: ObservableObject {
                 addFallback(min(100, ratio), key: "sleep_performance", to: &result)
             }
         }
-        let includesLastNight = history.last?.day == day && history.last?.totalSleepMin != nil
-        let currentDebt = SleepDebt.ledger(series: history, needHours: baseNeed).magnitudeMin
-        if includesLastNight { addFallback(currentDebt, key: "sleep_debt_min", to: &result) }
-        if recordedHours.count >= AnalyticsEngine.Rest.minNeedNights {
+        if own.hasNight { addFallback(own.debtMinutes, key: "sleep_debt_min", to: &result) }
+        if own.recordedNights >= AnalyticsEngine.Rest.minNeedNights {
             // The day's own debt when there is one: an imported figure is what the sleep page shows, and the
             // card must not name another.
-            let debt = includesLastNight ? result.value("sleep_debt_min") ?? currentDebt : currentDebt
-            result.tonightNeed = TonightSleepNeed(baseMinutes: baseNeed * 60, debtMinutes: max(0, debt),
-                                                  includesLastNight: includesLastNight)
+            let debt = own.hasNight ? result.value("sleep_debt_min") ?? own.debtMinutes : own.debtMinutes
+            result.tonightNeed = TonightSleepNeed(baseMinutes: own.baseNeedMinutes, debtMinutes: max(0, debt),
+                                                  includesLastNight: own.hasNight)
         }
-        if nighttime.last.map({ Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.endTs))) }) == day {
-            addFallback(SleepModel.consistencySeries(days: [], sleeps: Array(nighttime.suffix(14)),
-                                                     importedSleep: [:]).latest,
-                        key: "sleep_consistency", to: &result)
-        }
+        addFallback(own.consistency, key: "sleep_consistency", to: &result)
+        addFallback(strengthMinutes(on: day, in: WeeklyPlanSummary.strengthMinutesByDay(result.workouts),
+                                    worn: result.value("strain") != nil), key: "strength_min", to: &result)
         if (result.value("hr_zones13_min") == nil || result.value("hr_zones45_min") == nil),
            let noon = localNoon(day), let profile = repo.strainProfile,
            let range = Calendar.current.dateInterval(of: .day, for: noon) {
@@ -575,18 +554,70 @@ final class PerformanceSnapshotModel: ObservableObject {
             guard samples.contains(where: { $0.ts >= start && $0.ts <= end && (30...220).contains($0.bpm) }) else { return }
             let hrMax = profile.hrMax
             // Filter and integrate off the main actor so the home screen stays smooth.
-            let minutes: (low: Double, high: Double)? = await Task.detached(priority: .utility) {
-                let valid = samples.filter { $0.ts >= start && $0.ts <= end && (30...220).contains($0.bpm) }
-                guard valid.count > 1, hrMax.isFinite, hrMax > 0 else { return nil }
-                let time = HRZones.timeInZone(valid, zoneSet: HRZones.zones(maxHR: hrMax))
-                return ((1...3).reduce(0.0) { $0 + time.seconds(inZone: $1) } / 60,
-                        (4...5).reduce(0.0) { $0 + time.seconds(inZone: $1) } / 60)
-            }.value
+            let minutes = await Task.detached(priority: .utility) { ZoneHistory.minutes(samples, hrMax: hrMax) }.value
             if let minutes {
                 addFallback(minutes.low, key: "hr_zones13_min", to: &result)
                 addFallback(minutes.high, key: "hr_zones45_min", to: &result)
             }
         }
+    }
+
+    /// Figures a WHOOP import stores and a strap-only install works out from its own nights and workouts.
+    static let ownMetrics = OwnSleepFigures.metrics + ["strength_min"]
+
+    /// Stored values first, then NROOP's own for the days that have none but do have the night, or the worn day, they
+    /// come from. A day without one stays a gap.
+    static func ownSeries(_ keys: [String], from: String, to: String, repo: Repository) async -> [String: [ResolvedMetricPoint]] {
+        let stored = await repo.resolvedSeries(keys: keys + ["sleep_total_min", "sleep_need_min", "strain"],
+                                               source: Repository.whoopSource, from: from, to: to)
+        let known = stored.mapValues { resolution in
+            Dictionary(resolution.points.filter { $0.day >= from && $0.day <= to }.map { ($0.day, $0) }) { first, _ in first }
+        }
+        func value(_ key: String, _ day: String) -> Double? { PerformanceContext.finite(known[key]?[day]?.value) }
+        var output = known.filter { keys.contains($0.key) }
+        func add(_ number: Double?, _ key: String, _ day: String) {
+            guard keys.contains(key), let number = PerformanceContext.finite(number), output[key]?[day] == nil else { return }
+            output[key, default: [:]][day] = ResolvedMetricPoint(day: day, value: number, source: Repository.whoopSource + "-noop",
+                                                                 sourceKey: key, origin: .daily)
+        }
+        var days: [String] = [], cursor = PerformanceContext(day: from, domain: .today)
+        while let context = cursor, context.day <= to {
+            days.append(context.day)
+            cursor = PerformanceContext(day: context.shiftedDay(by: 1), domain: .today)
+        }
+        if keys.contains(where: OwnSleepFigures.metrics.contains) {
+            let history = OwnSleepFigures.History(await repo.allSleepSessions(days: 4000), firstDay: from)
+            for (index, day) in days.enumerated() where history.hasNight(on: day) {
+                if index % 30 == 29 { await Task.yield(); if Task.isCancelled { break } }
+                guard let own = OwnSleepFigures.build(day: day, history: history) else { continue }
+                let need = value("sleep_need_min", day) ?? own.needMinutes
+                let asleep = history.replacesStoredTotal(on: day) ?? value("sleep_total_min", day) ?? history.asleepMinutes(on: day)
+                add(need, "sleep_need_min", day)
+                add(own.debtMinutes, "sleep_debt_min", day)
+                add(own.consistency, "sleep_consistency", day)
+                add(need > 0 ? asleep.map { $0 / need * 100 } : nil, "hours_vs_needed_pct", day)
+            }
+        }
+        if keys.contains("strength_min"), let first = localNoon(from), let last = localNoon(to) {
+            let rows = await repo.workoutRows(from: Int(first.timeIntervalSince1970) - 43_200, to: Int(last.timeIntervalSince1970) + 43_200,
+                                              measuresHeartRate: false)
+            let minutes = WeeklyPlanSummary.strengthMinutesByDay(rows)
+            for day in days { add(strengthMinutes(on: day, in: minutes, worn: value("strain", day) != nil), "strength_min", day) }
+        }
+        return output.mapValues { $0.values.sorted { $0.day < $1.day } }
+    }
+
+    /// No strength session on a day the strap scored is zero recorded minutes, as WHOOP shows it; an unworn day is unknown.
+    private static func strengthMinutes(on day: String, in recorded: [String: Double], worn: Bool) -> Double? {
+        recorded[day] ?? (worn ? 0 : nil)
+    }
+
+    /// The 30-day averages behind "today vs. last 30 days" for those figures. At least 4 real days, like the others.
+    static func ownAverages(_ keys: [String], before day: String, repo: Repository) async -> [String: Double] {
+        guard let context = PerformanceContext(day: day, domain: .today) else { return [:] }
+        return await ownSeries(keys, from: context.shiftedDay(by: -30), to: context.shiftedDay(by: -1), repo: repo)
+            .filter { $0.value.count >= 4 }
+            .compactMapValues { PerformanceContext.mean($0.map(\.value)) }
     }
 
     /// Daily efficiency can be stored either as a fraction or an imported percentage.

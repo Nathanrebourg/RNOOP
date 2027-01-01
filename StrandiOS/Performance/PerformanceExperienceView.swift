@@ -49,6 +49,8 @@ struct PerformanceExperienceView: View {
     /// the new readings arrive, and another night never shows them.
     @State private var nightHRKey = ""
     @State private var showManualWorkout = false
+    /// 30-day averages of the figures NROOP works out itself. Only the Sleep and Effort pages show them.
+    @State private var ownAverages: [String: Double] = [:]
     /// The plan week, prepared when its data changes (not in body). Workouts are missing until `planReady`.
     @State private var planRows: [WeeklyPlanDay] = []
     @State private var planWorkouts: [WorkoutRow] = []
@@ -140,6 +142,8 @@ struct PerformanceExperienceView: View {
         }
         .modifier(PerformanceDayNavigation(day: $day, isRoot: isRoot, swipesDays: isRoot && context.domain == .today,
                                            refreshSeq: repo.refreshSeq, earliestDay: repo.freshness.earliestDay))
+        .modifier(PerformanceHistoryTasks(repo: repo, domain: context.domain, day: day, today: today, revision: dataRevision,
+                                          refreshSeq: repo.refreshSeq, averages: $ownAverages))
         .background(PerformanceBackground())
         .background(LiveStateCapture(box: liveBox))
         // WHOOP-style top scrim: scrolled cards never sit under the clock / Dynamic Island.
@@ -1043,7 +1047,7 @@ struct PerformanceExperienceView: View {
     private func measure(_ key: String, _ snapshot: PerformanceSnapshot, fallback: Double? = nil) -> some View {
         let metric = PerformanceFormat.metric(key)
         let value = snapshot.value(key) ?? PerformanceContext.finite(fallback)
-        let baseline = snapshot.baselines[key]
+        let baseline = snapshot.baselines[key] ?? ownAverages[key]
         let bandKeys: Set<String> = ["sleep_performance", "hours_vs_needed_pct", "sleep_consistency", "sleep_efficiency"]
         let change = Self.direction(value, baseline)
         var favorable: Bool? = nil

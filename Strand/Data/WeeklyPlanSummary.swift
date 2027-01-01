@@ -35,6 +35,15 @@ struct WeeklyPlanSummary: Equatable, Sendable {
         return keywords.contains { lowered.contains($0) }
     }
 
+    /// Recorded strength minutes per local day. Shared with the Effort page, so both state one figure.
+    static func strengthMinutesByDay(_ workouts: [WorkoutRow]) -> [String: Double] {
+        workouts.reduce(into: [:]) { total, workout in
+            guard isStrengthSport(workout.sport), workout.endTs > workout.startTs else { return }
+            let day = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(workout.startTs)))
+            total[day, default: 0] += Double(workout.endTs - workout.startTs) / 60
+        }
+    }
+
     static func build(
         rows: [WeeklyPlanDay],
         goals: WeeklyPlanGoals,
@@ -60,16 +69,7 @@ struct WeeklyPlanSummary: Equatable, Sendable {
             stepDays = 0
         }
 
-        var workoutStrengthByDay: [String: Double] = [:]
-        if workoutsReady {
-            for w in workouts where isStrengthSport(w.sport) {
-                let day = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(w.startTs)))
-                let mins = max(0, Double(w.endTs - w.startTs) / 60.0)
-                if mins > 0 {
-                    workoutStrengthByDay[day, default: 0] += mins
-                }
-            }
-        }
+        let workoutStrengthByDay = workoutsReady ? strengthMinutesByDay(workouts) : [:]
 
         var totalStrength = 0.0
         for row in observed {
