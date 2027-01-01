@@ -115,7 +115,7 @@ struct PerformanceExperienceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: NoopMetrics.space4) {
-                header
+                header.id(PerformanceDayNavigation.topID)
                 if context.domain == .today {
                     Text(verbatim: "NROOP").font(StrandFont.rounded(PerformanceDesign.wordmarkSize, weight: .light))
                         .tracking(PerformanceDesign.brandTracking).frame(maxWidth: .infinity).padding(.vertical, NoopMetrics.space1)
@@ -138,6 +138,8 @@ struct PerformanceExperienceView: View {
             .padding(.top, NoopMetrics.space2)
             .padding(.bottom, NoopMetrics.space6)
         }
+        .modifier(PerformanceDayNavigation(day: $day, isRoot: isRoot, swipesDays: isRoot && context.domain == .today,
+                                           refreshSeq: repo.refreshSeq, earliestDay: repo.freshness.earliestDay))
         .background(PerformanceBackground())
         .background(LiveStateCapture(box: liveBox))
         // WHOOP-style top scrim: scrolled cards never sit under the clock / Dynamic Island.
@@ -180,7 +182,8 @@ struct PerformanceExperienceView: View {
             if stressKey != key { stressTimeline = []; stressFullDay = []; stressActivityMaskedHours = 0; stressLoaded = false; stressKey = key; liveBox.lastStressTask = nil }
             guard day == today else { stressTimeline = []; stressFullDay = []; stressLoaded = false; return }
             if let last = liveBox.lastStressTask, last.id == taskID, Date().timeIntervalSince(last.at) < 300, stressLoaded { return }
-            let result = await StressDayCurve.today(repo: repo, personalBaseline: PuffinExperiment.stressPersonalBaselineEnabled)
+            let result = await StressDayCurve.today(repo: repo, personalBaseline: PuffinExperiment.stressPersonalBaselineEnabled,
+                                                    dayStart: Repository.logicalDayStart(Date()))
             guard !Task.isCancelled else { return }
             let timeline = result?.result.timeline ?? []
             if stressTimeline != timeline { stressTimeline = timeline }
@@ -202,7 +205,8 @@ struct PerformanceExperienceView: View {
             let bands = spans.filter { $0.kind == .sleep }.map { span in
                 DayStressSeries.Span(start: span.start, end: span.end, kind: .sleep, symbol: "moon.fill")
             }
-            let series = DayStressSeries.build(timeline: stressFullDay, bands: bands, dayStart: dayStart, now: Date())
+            let series = DayStressSeries.build(timeline: stressFullDay, bands: bands, dayStart: dayStart,
+                                               now: StressDayCurve.lastSecond(of: dayStart, now: Date()))
             if stressSeries != series { stressSeries = series }
         }
         .task(id: "streak|\(repo.deviceId)|\(repo.refreshSeq)|\(repo.days.count)|\(today)") {
@@ -298,7 +302,7 @@ struct PerformanceExperienceView: View {
             HStack(spacing: 0) {
                 Button { shiftDay(-1) } label: { Image(systemName: "chevron.left").frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter) }.accessibilityLabel("Previous day")
                 Button { showCalendar = true } label: {
-                    Text(day == today ? String(localized: "Today") : day).font(StrandFont.caption).lineLimit(1).minimumScaleFactor(0.75)
+                    Text(day == today ? String(localized: "Today") : carriedDayLabel(day)).font(StrandFont.caption).lineLimit(1).minimumScaleFactor(0.75)
                 }.frame(minHeight: PerformanceDesign.controlDiameter).accessibilityLabel(PerformanceFormat.date(day))
                 Button { shiftDay(1) } label: { Image(systemName: "chevron.right").frame(width: PerformanceDesign.controlDiameter, height: PerformanceDesign.controlDiameter) }.disabled(day >= today).accessibilityLabel("Next day")
             }.background(StrandPalette.textPrimary.opacity(0.035), in: Capsule())
@@ -411,7 +415,7 @@ struct PerformanceExperienceView: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if day == today { ActiveWorkoutIndicatorSection() }
+            if day == today { HealthAlertBanner(); ActiveWorkoutIndicatorSection() }
             if day == today, [PerformanceContext.Domain.sleep, .recovery, .effort].contains(where: { displayedScore($0, snapshot) == nil }) {
                 unscoredTodayStatus(snapshot)
             }

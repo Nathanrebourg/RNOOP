@@ -121,7 +121,8 @@ struct RootTabView: View {
                 guard selectedTab != 0 else { return }
                 let dx = v.translation.width, dy = v.translation.height
                 guard abs(dx) > 60, abs(dx) > abs(dy) * 1.6 else { return }
-                let tabs = [0, 1, 2, 4]
+                // The tabs the bar shows. Activities (2) has no button there, so a swipe must not land on it.
+                let tabs = [0, 1, 4]
                 guard let current = tabs.firstIndex(of: selectedTab) else { return }
                 let next = tabs[min(tabs.count - 1, max(0, current + (dx < 0 ? 1 : -1)))]
                 if next != selectedTab {
