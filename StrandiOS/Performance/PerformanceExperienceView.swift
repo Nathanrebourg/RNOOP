@@ -104,6 +104,11 @@ struct PerformanceExperienceView: View {
         PerformanceContext(day: day, domain: initialContext.domain, metric: initialContext.metric,
                            windowDays: initialContext.windowDays)!
     }
+    /// The loaded capture, or the one another screen already made of this day: no spinner for data that is there.
+    private var shown: PerformanceSnapshot? {
+        if let loaded = model.snapshot, loaded.context == context { return loaded }
+        return repo.performanceSnapshotCache.cached(repo: repo, context: context)
+    }
     private var today: String { Repository.logicalDayKey(Date()) }
     private var loadID: String { context.id + "|" + repo.deviceId + "|" + String(dataRevision) + "|" + unitPreference + temperaturePreference + skinPreference + effortPreference }
 
@@ -115,7 +120,7 @@ struct PerformanceExperienceView: View {
                     Text(verbatim: "NROOP").font(StrandFont.rounded(PerformanceDesign.wordmarkSize, weight: .light))
                         .tracking(PerformanceDesign.brandTracking).frame(maxWidth: .infinity).padding(.vertical, NoopMetrics.space1)
                 }
-                if let snapshot = model.snapshot, snapshot.context == context {
+                if let snapshot = shown {
                     if snapshot.hadReadErrors {
                         PerformanceReadError { Task { await model.load(repo: repo, context: context) } }
                     }
@@ -146,6 +151,7 @@ struct PerformanceExperienceView: View {
         .task(id: loadID) {
             liveBox.syncPerformanceContext(context)
             await model.load(repo: repo, context: context)
+            await prepareDayBefore()
         }
         .onAppear { liveBox.syncPerformanceContext(context) }
         .onReceive(repo.performanceSnapshotCache.$revision) { dataRevision = $0 }
@@ -348,6 +354,15 @@ struct PerformanceExperienceView: View {
             .navigationTitle("Choose a day")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showCalendar = false } } }
         }.presentationDetents([.medium])
+    }
+
+    /// One day back is the usual next step, so its page is made while this one is being read.
+    private func prepareDayBefore() async {
+        guard isRoot, context.domain == .today else { return }
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        guard !Task.isCancelled,
+              let before = PerformanceContext(day: context.shiftedDay(by: -1), domain: .today) else { return }
+        _ = await repo.performanceSnapshotCache.value(repo: repo, context: before)
     }
 
     private func shiftDay(_ offset: Int) { day = min(today, context.shiftedDay(by: offset)) }

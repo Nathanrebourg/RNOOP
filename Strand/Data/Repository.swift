@@ -1909,6 +1909,9 @@ final class Repository: ObservableObject {
     /// Fills missing dashboard vitals from the selected main sleep window.
     func performanceNightVitals(_ night: CachedSleepSession, day: String) async -> DailyMetric? {
         guard let store = await ensureStore() else { return nil }
+        #if DEBUG
+        loadFireCounts["nightVitals", default: 0] += 1
+        #endif
         let start = night.effectiveStartTs
         let end = night.endTs
         let owners = rawPhysiologyReadIds(store: store)
@@ -2966,9 +2969,20 @@ final class Repository: ObservableObject {
     /// Dismissed spans are still filtered HERE so every consumer (Workouts, Today, Coach) preserves the
     /// user's prior "not a workout" decisions and the confirmation card cannot resurrect those windows.
     func workoutRows(days: Int = 4000) async -> [WorkoutRow] {
-        guard let store = await ensureStore() else { return [] }
         let now = Int(Date().timeIntervalSince1970)
-        let lo = now - days * 86_400, hi = now + 86_400
+        return await workoutRows(from: now - days * 86_400, to: now + 86_400)
+    }
+
+    /// The same list around one day. Two days either side keep near-midnight cross-source duplicates together,
+    /// without reading (and re-measuring the heart rate of) every workout since.
+    func workoutRows(around day: String) async -> [WorkoutRow] {
+        guard let noon = PerformanceSnapshotModel.localNoon(day) else { return await workoutRows() }
+        let middle = Int(noon.timeIntervalSince1970), reach = 5 * 43_200
+        return await workoutRows(from: middle - reach, to: middle + reach)
+    }
+
+    func workoutRows(from lo: Int, to hi: Int) async -> [WorkoutRow] {
+        guard let store = await ensureStore() else { return [] }
         // UNION every registered WHOOP + canonical (and computed siblings) so workouts banked before a
         // re-add remain visible alongside every retained strap's live workouts.
         // De-dup identical same-source rows that appear under both union ids by natural key (the cross-SOURCE

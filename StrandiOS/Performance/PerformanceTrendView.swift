@@ -27,6 +27,10 @@ struct PerformanceTrendView: View {
     private var context: PerformanceContext {
         PerformanceContext(day: anchorDay, domain: .trend, metric: metric, windowDays: window)!
     }
+    private var shown: PerformanceSnapshot? {
+        if let loaded = model.snapshot, loaded.context == context { return loaded }
+        return repo.performanceSnapshotCache.cached(repo: repo, context: context)
+    }
     private var key: String { context.metric ?? "hrv" }
     private var descriptor: MetricDescriptor? { PerformanceFormat.metric(key) }
     private var loadID: String { context.id + "|" + repo.deviceId + "|" + String(dataRevision) + "|" + unitPreference + temperaturePreference + skinPreference + effortPreference }
@@ -82,7 +86,7 @@ struct PerformanceTrendView: View {
                     Text("1M").tag(30)
                     Text("6M").tag(180)
                 }.pickerStyle(.segmented)
-                if let snapshot = model.snapshot, snapshot.context == context {
+                if let snapshot = shown {
                     if snapshot.hadReadErrors {
                         PerformanceReadError { Task { await model.load(repo: repo, context: context) } }
                     }

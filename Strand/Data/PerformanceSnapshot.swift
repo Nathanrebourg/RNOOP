@@ -167,6 +167,11 @@ final class PerformanceSnapshotCache: ObservableObject {
         }
     }
 
+    /// The capture already held for this context, without waiting; nil when it still has to be made.
+    func cached(repo: Repository, context: PerformanceContext) -> PerformanceSnapshot? {
+        snapshots[Key(repo: repo, context: context, cacheRevision: revision)]?.forContext(context)
+    }
+
     private func release(key: Key, flightID: UUID, reader: UUID, cancelIfEmpty: Bool) {
         guard let flight = inFlight[key], flight.id == flightID, flight.readers.remove(reader) != nil else { return }
         if flight.readers.isEmpty {
@@ -366,7 +371,7 @@ final class PerformanceSnapshotModel: ObservableObject {
         if Task.isCancelled { return result }
         var nightlyVitals: DailyMetric?
         if scope == .full {
-            let rows = await repo.workoutRows(days: workoutLookbackDays(day: context.day, now: Date()))
+            let rows = await repo.workoutRows(around: context.day)
             if Task.isCancelled { return result }
             result.workouts = rows.filter {
                 Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval($0.startTs))) == context.day
@@ -415,7 +420,9 @@ final class PerformanceSnapshotModel: ObservableObject {
                 }
             }
             let main = SleepView.mainNightGroup(result.sleepSessions, habitualMidsleepSec: habitual)
-            if let primary = main.max(by: { $0.endTs - $0.effectiveStartTs < $1.endTs - $1.effectiveStartTs }) {
+            // Re-measuring the night reads hours of raw heart rate, R-R and skin temperature, only to fill what the
+            // stored row lacks. A complete row wins over every one of those values, so there is nothing to read.
+            if !hasNightVitals(result.daily), let primary = main.max(by: { $0.endTs - $0.effectiveStartTs < $1.endTs - $1.effectiveStartTs }) {
                 nightlyVitals = await repo.performanceNightVitals(primary, day: context.day)
             }
             await addDailyMeasurements(to: &result, repo: repo, sessions: sessions, habitual: habitual)
@@ -479,6 +486,12 @@ final class PerformanceSnapshotModel: ObservableObject {
                 .filter { $0.key != "spo2raw" && $0.key != "spo2" }
         }
         return result
+    }
+
+    /// Whether a stored day already carries the four values `performanceNightVitals` can supply.
+    static func hasNightVitals(_ daily: DailyMetric?) -> Bool {
+        guard let daily, daily.restingHr != nil else { return false }
+        return [daily.avgHrv, daily.respRateBpm, daily.skinTempC].allSatisfy { PerformanceContext.finite($0) != nil }
     }
 
     private static func addFallback(_ value: Double?, key: String,
