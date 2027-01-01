@@ -1771,7 +1771,7 @@ struct PerformanceWorkoutRouteView: View {
     @EnvironmentObject private var router: NavRouter
     var body: some View {
         Group {
-            if let row { WorkoutDetailView(row: row) }
+            if let row { WorkoutDetailView(row: row, showsDone: false) }
             else if loaded { Text("This recorded activity is unavailable.").font(StrandFont.body).padding(NoopMetrics.space4) }
             else { ProgressView() }
         }.task {

@@ -1,6 +1,13 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Activity strain": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Activity strain"}}, "fr": {"stringUnit": {"state": "translated", "value": "Effort de l’activité"}}}},
+    "Activity steps": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Activity steps"}}, "fr": {"stringUnit": {"state": "translated", "value": "Pas de l’activité"}}}},
+    "Key statistics": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Key statistics"}}, "fr": {"stringUnit": {"state": "translated", "value": "Statistiques clés"}}}},
+    "vs. 30-day average": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "vs. 30-day average"}}, "fr": {"stringUnit": {"state": "translated", "value": "vs moyenne sur 30 jours"}}}},
+    "Compared with your %lld sessions of this sport in the 30 days before.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Compared with your %lld sessions of this sport in the 30 days before."}}, "fr": {"stringUnit": {"state": "translated", "value": "Comparé à vos %lld séances de ce sport sur les 30 jours précédents."}}}},
+    "<%lld bpm": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "<%lld bpm"}}, "fr": {"stringUnit": {"state": "translated", "value": "< %lld bpm"}}}},
+    "Percentages are based on all recorded heart-rate time, zone 0 included.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Percentages are based on all recorded heart-rate time, zone 0 included."}}, "fr": {"stringUnit": {"state": "translated", "value": "Les pourcentages portent sur tout le temps de fréquence cardiaque enregistré, zone 0 comprise."}}}},
     "%lld days in a row": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%lld days in a row"}}, "fr": {"stringUnit": {"state": "translated", "value": "%lld jours d’affilée"}}}},
     "Choose a workout": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Choose a workout"}}, "fr": {"stringUnit": {"state": "translated", "value": "Choisir une activité"}}}},
     "Pick an activity to begin recording heart rate, effort, peak, and average.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Pick an activity to begin recording heart rate, effort, peak, and average."}}, "fr": {"stringUnit": {"state": "translated", "value": "Choisissez une activité pour commencer à enregistrer votre fréquence cardiaque, votre effort, votre pic et votre moyenne."}}}},

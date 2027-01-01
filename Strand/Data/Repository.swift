@@ -3020,7 +3020,7 @@ final class Repository: ObservableObject {
 
     /// DISPLAY-ONLY: reconcile each workout's shown Avg/Max HR with the strap trace that actually drives
     /// its graph / zones / effort (#77, #499). The detail screen always charts (`workoutHrBuckets`) and
-    /// zone-bins (`workoutZoneMinutes`) the strap's own ~1 Hz samples over `[startTs, endTs]`; the
+    /// zone-bins (`workoutTimeInZone`) the strap's own ~1 Hz samples over `[startTs, endTs]`; the
     /// displayed Avg HR comes from the stored `avgHr`. Those can DIVERGE , a hand-edited Avg (128→139)
     /// changes the number but not the trace, so the average no longer matches the graph/zones/effort
     /// (#499). Here the stored field defers to the trace whenever the trace is present:
@@ -3550,25 +3550,48 @@ final class Repository: ObservableObject {
         return await hrBuckets(deviceIds: ids, from: from, to: to, bucketSeconds: bucket)
     }
 
-    /// Raw HR samples binned into per-zone MINUTES for a workout window, using the age-derived
-    /// (Tanaka) %HRmax zones , the same display zone model `WorkoutsView` already uses for imported
-    /// zone percentages, but computed here from the strap's own samples so a session WITHOUT imported
-    /// `zonesJSON` still gets a real time-in-zone split. Returns nil when the window carries no HR (so
-    /// the view shows nothing rather than five empty bars). `age <= 0` falls back to a 30 y default ,
-    /// the zones are approximate either way and clearly labelled as such in the UI.
+    /// The strap's own heart rate over a workout window, split into the five display zones plus the time under
+    /// zone 1, so a session WITHOUT imported `zonesJSON` still gets a real time-in-zone split. The zones are the
+    /// user's own or the age-derived (Tanaka) %HRmax ones , approximate either way, and labelled as such in the UI.
+    /// Returns nil when the window carries no HR (so the view shows nothing rather than empty bars).
     /// #856: bins the same rows the chart plots and the Avg HR aggregates. Previously this read the
     /// day-level union, so a bout detected on a second WHOOP had its zones computed from a strap that
     /// never recorded it. `source` defaults to "" (⇒ the imported branch, the union) so a caller
     /// without a row keeps today's behaviour.
-    func workoutZoneMinutes(from: Int, to: Int, zoneSet: HRZoneSet, source: String = "") async -> [Double]? {
+    func workoutTimeInZone(from: Int, to: Int, zoneSet: HRZoneSet, source: String = "") async -> TimeInZone? {
         guard to > from else { return nil }
         let ids = Self.workoutHrDeviceIds(source: source, activeStrapId: deviceId,
                                           importedIds: importedReadIds)
-        let samples = await hrSamples(deviceIds: ids, from: from, to: to)
-        guard !samples.isEmpty else { return nil }
-        let tiz = HRZones.timeInZone(samples, zoneSet: zoneSet)
-        let minutes = tiz.seconds.map { $0 / 60.0 }
-        return minutes.contains(where: { $0 > 0 }) ? minutes : nil
+        // One possible sample per second: the default limit stopped counting 2 h 13 min into a long session.
+        let samples = await hrSamples(deviceIds: ids, from: from, to: to, limit: to - from + 1)
+        return await Task.detached(priority: .userInitiated) {
+            // A 0 bpm row is a sensor without a reading. Like the day's own zone minutes, it counts nowhere:
+            // under zone 1 it would pass for rest.
+            let read = samples.filter { (30...220).contains($0.bpm) }
+            return read.isEmpty ? nil : HRZones.timeInZone(read, zoneSet: zoneSet)
+        }.value
+    }
+
+    /// The strap's own step count over a window, with the per-user ticks-per-step calibration the daily total
+    /// applies (#139, floor 0.5). Nil when the strap counted nothing there.
+    func strapSteps(from: Int, to: Int, ticksPerStep: Double) async -> Int? {
+        guard let ticks = await strapStepTicks(from: from, to: to) else { return nil }
+        let steps = Int((Double(ticks) / max(ticksPerStep, 0.5)).rounded())
+        return steps > 0 ? steps : nil
+    }
+
+    /// Those sessions with the step count each one shows on its own page (strap first, then an imported file's), so
+    /// an average is made of the same numbers. The phone's count is left out: it only goes back seven days.
+    func withStrapSteps(_ rows: [WorkoutRow], ticksPerStep: Double) async -> [WorkoutRow] {
+        var counted: [WorkoutRow] = []
+        for row in rows where !Task.isCancelled {
+            let steps = await strapSteps(from: row.startTs, to: row.endTs, ticksPerStep: ticksPerStep)
+            counted.append(WorkoutRow(startTs: row.startTs, endTs: row.endTs, sport: row.sport, source: row.source,
+                                      durationS: row.durationS, energyKcal: row.energyKcal, avgHr: row.avgHr,
+                                      maxHr: row.maxHr, strain: row.strain, distanceM: row.distanceM,
+                                      zonesJSON: row.zonesJSON, notes: row.notes, steps: steps ?? row.steps))
+        }
+        return counted
     }
 
     /// HRR for one workout (#516), derived from the final five minutes of recorded effort plus the five

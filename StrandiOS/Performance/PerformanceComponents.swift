@@ -42,6 +42,11 @@ enum PerformanceFormat {
         let minutes = Int(value.rounded())
         return String(format: "%d:%02d", minutes / 60, minutes % 60)
     }
+    /// A session's length to the second, "0:52:31", from seconds. `duration` takes minutes.
+    static func elapsed(_ seconds: Double?) -> String {
+        guard let seconds = PerformanceContext.finite(seconds), seconds >= 0 else { return "—" }
+        return ActiveWorkoutClock.full(Int(seconds.rounded()))
+    }
     static func date(_ day: String) -> String {
         guard let date = PerformanceSnapshotModel.localNoon(day) else { return day }
         return date.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(AppClock.activeLocale))

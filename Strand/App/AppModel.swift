@@ -1041,13 +1041,10 @@ final class AppModel: ObservableObject {
         // default of 60. %HRR is (bpm - resting) / (max - resting), so the default moves every zone
         // boundary — at 136 bpm with maxHR 190 it is the difference between zone 1 and zone 2. Today's
         // Effort and the manual rescore (#972) already thread this, so the stored number used to
-        // disagree with its own re-score. Read once here, at save time; the live readout during the
-        // session is a transient running estimate and deliberately left alone.
+        // disagree with its own re-score. The number that climbs during the session goes through the
+        // same call, so ending it does not move it.
         let restingHR = repo.today?.restingHr.map(Double.init) ?? StrainScorer.defaultRestingHR
-        let strain = samples.count >= 2
-            ? StrainScorer.strain(samples, maxHR: Double(profile.hrMax),
-                                  restingHR: restingHR,
-                                  method: PuffinExperiment.effortMethod, sex: profile.sex) : nil
+        let strain = workoutEffort(samples)
         // Estimate calories from the captured HR window (same Keytel/Harris–Benedict model the
         // auto-detector uses) so a manual session shows energy too, not just duration/strain. (#117)
         let up = UserProfile(weightKg: profile.weightKg, heightCm: profile.heightCm,
@@ -1087,6 +1084,21 @@ final class AppModel: ObservableObject {
         return FinishedWorkout(row: row, samples: samples)
     }
 
+    /// A session's Effort from its samples, for the running number and the saved one alike.
+    private func workoutEffort(_ samples: [HRSample]) -> Double? {
+        Self.workoutEffort(samples, maxHR: Double(profile.hrMax), restingHr: repo.today?.restingHr,
+                           method: PuffinExperiment.effortMethod, sex: profile.sex)
+    }
+
+    /// Against the wearer's measured resting heart rate, or the default of 60 before one is known.
+    nonisolated static func workoutEffort(_ samples: [HRSample], maxHR: Double, restingHr: Int?,
+                                          method: StrainScorer.Method, sex: String) -> Double? {
+        guard samples.count >= 2 else { return nil }
+        return StrainScorer.strain(samples, maxHR: maxHR,
+                                   restingHR: restingHr.map(Double.init) ?? StrainScorer.defaultRestingHR,
+                                   method: method, sex: sex)
+    }
+
     private enum WorkoutSaveError: Error {
         case storeUnavailable
     }
@@ -1111,8 +1123,7 @@ final class AppModel: ObservableObject {
         }
         w.peakHr = max(w.peakHr, hr)
         w.avgHr = Int((Double(w.samples.map(\.bpm).reduce(0, +)) / Double(w.samples.count)).rounded())
-        w.liveStrain = StrainScorer.strain(w.samples, maxHR: Double(profile.hrMax),
-                                              method: PuffinExperiment.effortMethod, sex: profile.sex) ?? 0
+        w.liveStrain = workoutEffort(w.samples) ?? 0
         activeWorkout = w
         // Re-snapshot the durable session so a kill keeps the latest accumulated HR window (#529).
         persistActiveWorkout(perSample: true)
