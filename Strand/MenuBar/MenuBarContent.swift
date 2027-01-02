@@ -299,7 +299,7 @@ public struct MenuBarContent: View {
                     systemImage: live.liveFeedActive ? "pause.fill" : "play.fill",
                     tone: .accent
                 ) {
-                    if live.liveFeedActive { model.stopRealtimeHR() } else { model.startRealtimeHR() }
+                    if live.liveFeedActive { model.stopRealtimeHR(for: .menuBar) } else { model.startRealtimeHR(for: .menuBar) }
                 }
             } else {
                 menuButton(

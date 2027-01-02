@@ -364,7 +364,20 @@ final class Backfiller {
     }
 
     /// Feed one raw BLE frame into the state machine. May trigger async store operations.
+    ///
+    /// PERF: only a METADATA frame can move the state machine (`classifyHistoricalMeta` answers `.other` for
+    /// every other type), so a record is recognised by its type byte and buffered WITHOUT the CRC walk and
+    /// field decode; `finishChunk` parses it off the main actor, together with its chunk. The peek says
+    /// nothing about integrity: a damaged METADATA frame still takes the full parse and its verdict.
+    ///
+    /// A record must keep passing through here WITHOUT suspending. An `await` per record would let a
+    /// disconnect run between two frames of one batch, and that path resets `BLEManager.backfillDraining`:
+    /// a second drain could then start and mix these frames into the next session.
     func ingest(_ frame: [UInt8]) async {
+        guard frameTypeName(frame, family: family) == "METADATA" else {
+            if chunkOpen { chunk.append(frame) }
+            return
+        }
         switch classifyHistoricalMeta(parseFrame(frame, family: family)) {
         case .start:
             isBackfilling = true

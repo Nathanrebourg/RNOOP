@@ -33,8 +33,8 @@ struct PerformanceContext: Hashable, Identifiable {
     }
 
     func shiftedDay(by offset: Int) -> String {
-        guard let start = Self.date(day), let shifted = Self.calendar.date(byAdding: .day, value: offset, to: start) else { return day }
-        return Self.formatter().string(from: shifted)
+        guard let start = Self.date(day), let shifted = Self.utcCalendar.date(byAdding: .day, value: offset, to: start) else { return day }
+        return Self.dayKey(shifted)
     }
 
     /// A screen context does not grant consent. Callers must pass the current consent at send time.
@@ -64,28 +64,47 @@ struct PerformanceContext: Hashable, Identifiable {
         return finite(observed.reduce(0, +) / Double(observed.count))
     }
 
-    static func dayKey(_ date: Date) -> String { formatter().string(from: date) }
-
-    static func date(_ key: String) -> Date? {
-        guard key.count == 10 else { return nil }
-        let parser = formatter()
-        guard let date = parser.date(from: key), parser.string(from: date) == key else { return nil }
-        return date
-    }
-
-    private static var calendar: Calendar {
+    private static let utcCalendar: Calendar = {
         var value = Calendar(identifier: .gregorian)
         value.timeZone = TimeZone(secondsFromGMT: 0)!
         return value
+    }()
+
+    /// Pure ASCII "yyyy-MM-dd" component parser: thread-safe and avoids allocating a DateFormatter per call.
+    static func parseDayComponents(_ key: String) -> (year: Int, month: Int, day: Int)? {
+        let bytes = Array(key.utf8)
+        guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45 else { return nil }
+        func digit(_ b: UInt8) -> Int? { b >= 48 && b <= 57 ? Int(b - 48) : nil }
+        guard let y0 = digit(bytes[0]), let y1 = digit(bytes[1]), let y2 = digit(bytes[2]), let y3 = digit(bytes[3]),
+              let m0 = digit(bytes[5]), let m1 = digit(bytes[6]),
+              let d0 = digit(bytes[8]), let d1 = digit(bytes[9]) else { return nil }
+        let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        let month = m0 * 10 + m1
+        let day = d0 * 10 + d1
+        guard year >= 1, (1...12).contains(month), (1...31).contains(day) else { return nil }
+        var comps = DateComponents()
+        comps.calendar = utcCalendar
+        comps.timeZone = utcCalendar.timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        guard comps.isValidDate else { return nil }
+        return (year, month, day)
     }
 
-    private static func formatter() -> DateFormatter {
-        let value = DateFormatter()
-        value.calendar = calendar
-        value.locale = Locale(identifier: "en_US_POSIX")
-        value.timeZone = calendar.timeZone
-        value.dateFormat = "yyyy-MM-dd"
-        value.isLenient = false
-        return value
+    static func dayKey(_ date: Date) -> String {
+        let c = utcCalendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    static func date(_ key: String) -> Date? {
+        guard let c = parseDayComponents(key) else { return nil }
+        var comps = DateComponents()
+        comps.calendar = utcCalendar
+        comps.timeZone = utcCalendar.timeZone
+        comps.year = c.year
+        comps.month = c.month
+        comps.day = c.day
+        return utcCalendar.date(from: comps)
     }
 }

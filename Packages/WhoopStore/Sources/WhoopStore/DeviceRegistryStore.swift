@@ -18,9 +18,12 @@ public struct DeviceRegistryStore: Sendable {
     public init(dbQueue: any DatabaseWriter) { self.dbQueue = dbQueue }
 
     public func all() throws -> [PairedDevice] {
-        try dbQueue.read { db in
-            try Row.fetchAll(db, sql: "SELECT * FROM pairedDevice ORDER BY addedAt ASC").map(Self.decode)
-        }
+        try dbQueue.read { db in try Self.all(db) }
+    }
+
+    /// The same list inside a read that is already open, so that `RawStoreMark` holds it in its own snapshot.
+    static func all(_ db: Database) throws -> [PairedDevice] {
+        try Row.fetchAll(db, sql: "SELECT * FROM pairedDevice ORDER BY addedAt ASC").map(Self.decode)
     }
 
     /// The one query that answers "which strap is active".
@@ -183,6 +186,7 @@ public struct DeviceRegistryStore: Sendable {
             for table in Self.deviceScopedTables {
                 try db.execute(sql: "DELETE FROM \(table) WHERE deviceId = ?", arguments: [deviceId])
             }
+            try WhoopStore.noteRawRewrite(db)
             // Provenance also references the physical/import source separately from its computed
             // namespace. Forgetting a provider must remove those associations too.
             try db.execute(sql: "DELETE FROM scoreInputProvenance WHERE sourceId = ?",
@@ -249,6 +253,7 @@ public struct DeviceRegistryStore: Sendable {
                     try db.execute(sql: "DELETE FROM \(table) WHERE deviceId = ?", arguments: [from])
                 }
             }
+            try WhoopStore.noteRawRewrite(db)
             // Drop ONLY the provisional CB-UUID registry rows; other oura-* pairings are left as-is.
             try db.execute(sql: "DELETE FROM pairedDevice WHERE id = ?", arguments: [activeId])
             try db.execute(sql: "DELETE FROM device WHERE id = ?", arguments: [activeId])
@@ -273,6 +278,16 @@ public struct DeviceRegistryStore: Sendable {
             guard let row = try Row.fetchOne(db, sql: "SELECT deviceId, locked FROM dayOwnership WHERE day = ?", arguments: [day])
             else { return nil }
             return DayOwner(deviceId: row["deviceId"], locked: (row["locked"] as Int) == 1)
+        }
+    }
+
+    /// Every assigned day at once, for a caller with dozens of days to ask about.
+    public func dayOwners() throws -> [String: DayOwner] {
+        try dbQueue.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT day, deviceId, locked FROM dayOwnership")
+            return Dictionary(uniqueKeysWithValues: rows.map { row -> (String, DayOwner) in
+                (row["day"], DayOwner(deviceId: row["deviceId"], locked: (row["locked"] as Int) == 1))
+            })
         }
     }
 

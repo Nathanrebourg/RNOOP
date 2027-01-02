@@ -132,7 +132,8 @@ struct FullDayChartView: View {
 
     private var metricPills: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            SegmentedPillControl(Repository.TimelineMetric.allCases, selection: $metric) { $0.title }
+            SegmentedPillControl(Repository.TimelineMetric.allCases.filter { $0 != .spo2 || BloodOxygen.isShown },
+                                 selection: $metric) { $0.title }
                 .padding(.vertical, NoopMetrics.space1 / 2)
         }
     }

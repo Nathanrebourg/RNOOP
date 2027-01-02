@@ -54,10 +54,15 @@ enum KeyMetric: String, CaseIterable, Identifiable {
     }
 
     /// The original, hard-coded grid order — the default when the user hasn't customised the layout.
-    static let defaultOrder: [KeyMetric] = [
+    static let defaultOrder: [KeyMetric] = originalOrder.filter(\.isShown)
+
+    private static let originalOrder: [KeyMetric] = [
         .charge, .effort, .rest, .hrv, .restingHr,
         .bloodOxygen, .respiratory, .steps, .weight, .calories,
     ]
+
+    /// False for a tile this platform does not show, even when a saved layout names it.
+    var isShown: Bool { self != .bloodOxygen || BloodOxygen.isShown }
 }
 
 /// Display-only persistence for the Key-Metrics layout. Holds an ORDERED list of the enabled tiles; a
@@ -90,7 +95,7 @@ enum KeyMetricPrefs {
             // a decoder that silently drops what it cannot parse should not also be picky about a space —
             // the capabilities decoder in this same change was exactly that, and there it WAS reachable.
             let raw = token.trimmingCharacters(in: .whitespaces)
-            if let m = KeyMetric(rawValue: raw), seen.insert(m).inserted {
+            if let m = KeyMetric(rawValue: raw), m.isShown, seen.insert(m).inserted {
                 result.append(m)
             }
         }

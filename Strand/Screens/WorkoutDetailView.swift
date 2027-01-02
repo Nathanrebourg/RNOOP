@@ -3,6 +3,7 @@ import StrandDesign
 import StrandAnalytics
 import StrandImport
 import WhoopStore
+import WhoopProtocol
 import Foundation
 #if canImport(MapKit)
 import MapKit
@@ -10,7 +11,11 @@ import MapKit
 
 // MARK: - Workout detail (#410)
 //
-// A READ-ONLY drill-down for one tapped session, built ONLY from the locked Noop component system
+// A READ-ONLY drill-down for one tapped session. The iPhone reads it in WHOOP's order, in the blue of the
+// Performance pages: effort and steps, the HR curve, zones 5 to 0, then the key statistics against the user's own
+// 30-day average for the sport (`WorkoutPageSections`), followed by the route and the heart-rate recovery.
+//
+// On the Mac it is built ONLY from the locked Noop component system
 // (NoopCard / ChartCard / SectionHeader / StatTile / SegmentBar idiom) so it sits in the same
 // instrument-grade, Effort-amber colour world as the Workouts list it opens from.
 //
@@ -29,6 +34,10 @@ import MapKit
 
 struct WorkoutDetailView: View {
     let row: WorkoutRow
+    var recordedSamples: [HRSample]? = nil
+    var onDone: (() -> Void)? = nil
+    /// False where the page is pushed: it already has its Back button.
+    var showsDone = true
 
     @EnvironmentObject private var repo: Repository
     @StateObject private var profile = ProfileStore()
@@ -50,8 +59,15 @@ struct WorkoutDetailView: View {
     /// Per-zone MINUTES for the zones bar: imported zones (duration-weighted) when present, else the
     /// window's raw HR samples binned into age-derived %HRmax zones. nil = no zone split to show.
     @State private var zoneMinutes: [Double]? = nil
+    /// Minutes under zone 1. nil when the source does not say: a WHOOP import lists zones 1 to 5 only.
+    @State private var belowZoneMinutes: Double?
     /// True when the zones bar came from imported WHOOP percentages (vs derived from raw strap HR).
     @State private var zonesFromImport = false
+    #if os(iOS)
+    /// The user's own averages for this sport, nil until loaded or below three earlier sessions.
+    @State private var comparison: WorkoutComparison?
+    #endif
+    @State private var dailyEffort: Double?
     @State private var loaded = false
     /// #516: computed from the recorded workout-end + post-workout HR window. nil when the workout was
     /// not intense enough or the strap did not record enough post-workout coverage.
@@ -70,8 +86,76 @@ struct WorkoutDetailView: View {
     private struct StepReadout { let count: Int; let fromStrap: Bool }
     @State private var steps: StepReadout?
 
+    private var effortTint: Color {
+        #if os(iOS)
+        return PerformanceDesign.effort
+        #else
+        return StrandPalette.effortColor
+        #endif
+    }
+
+    /// Active time when it was recorded, else the span.
+    private var durationS: Double { row.durationS ?? Double(row.endTs - row.startTs) }
+
     var body: some View {
-        ScreenScaffold(title: "\(WorkoutSource.displaySport(row.sport))",
+        page
+            .toolbar {
+                // A Done affordance for the sheet on both platforms (iOS gets the grabber too).
+                if showsDone {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { if let onDone { onDone() } else { dismiss() } }
+                    }
+                }
+            }
+            .task { await load() }
+    }
+
+    #if os(iOS)
+    private var page: some View {
+        // PERF: lazy for the reason the Mac page gives below: a map and a chart off screen are not built.
+        ScreenScaffold(title: nil, lazy: true, topBackground: AnyView(PerformanceBackground())) {
+            headerRow
+            WorkoutHeadline(strain: row.strain, strainAverage: comparison?.strain,
+                            showsSteps: row.steps != nil || WorkoutCatalog.isOnFoot(row.sport), steps: headlineSteps,
+                            dailyEffort: row.strain == nil ? nil : dailyEffort)
+            hrCurveCard
+            WorkoutZoneRows(shares: zoneShares, zones: zonesFromImport ? nil : profile.hrZoneSet,
+                            durationS: durationS, time: zoneTime)
+            VStack(alignment: .leading, spacing: NoopMetrics.space3) {
+                WorkoutKeyStatistics(row: row, durationS: durationS, comparison: comparison,
+                                     distanceSystem: distanceUnitSystem)
+                editedAverageNote
+            }
+            routeCard
+            heartRateRecoveryCard
+        }
+    }
+
+    /// The strap's count, else the phone's, else an imported file's. Earlier sessions are averaged from the strap and
+    /// from files, so a phone count has nothing of its kind to be compared with.
+    private var headlineSteps: WorkoutHeadline.Steps? {
+        if let steps {
+            return WorkoutHeadline.Steps(count: steps.count, source: steps.fromStrap ? nil : String(localized: "phone"),
+                                         average: steps.fromStrap ? comparison?.steps : nil)
+        }
+        return row.steps.map { WorkoutHeadline.Steps(count: $0, average: comparison?.steps) }
+    }
+
+    private var zoneShares: [WorkoutZoneShare] {
+        guard let zoneMinutes else { return [] }
+        return WorkoutZoneShare.rows(minutes: zoneMinutes, belowMinutes: belowZoneMinutes,
+                                     of: zonesFromImport ? durationS / 60 : nil)
+    }
+
+    /// To the second when the strap counted it. An import is a rounded percentage of the session, good to the minute.
+    private func zoneTime(_ minutes: Double) -> String {
+        guard zonesFromImport else { return PerformanceFormat.elapsed(minutes * 60) }
+        let whole = Int(minutes.rounded())
+        return whole < 60 ? String(localized: "\(whole)m") : String(localized: "\(whole / 60)h \(whole % 60)m")
+    }
+    #else
+    private var page: some View {
+        ScreenScaffold(title: "\(WorkoutSource.localizedSport(row.sport))",
                        subtitle: "\(dateLabel(row.startTs))",
                        // PERF: chart/map-heavy column (a MapKit route map, the session HR curve, the
                        // zone-split chart and the effort card). The LazyVStack path builds the off-screen
@@ -84,23 +168,17 @@ struct WorkoutDetailView: View {
                        // needs no extra macOS NavigationStack of its own.
                        topBackground: liquidScaffoldSky()) {
             headerCard
-            statStrip
-            routeCard
-            hrCurveCard
-            zonesCard
-            heartRateRecoveryCard
             if let strain = row.strain {
                 effortCard(strain: strain)
             }
+            statStrip
+            hrCurveCard
+            zonesCard
+            routeCard
+            heartRateRecoveryCard
         }
-        .toolbar {
-            // A Done affordance for the sheet on both platforms (iOS gets the grabber too).
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Done") { dismiss() }
-            }
-        }
-        .task { await load() }
     }
+    #endif
 
     // MARK: - Load
 
@@ -116,28 +194,61 @@ struct WorkoutDetailView: View {
 
         // HR curve over the exact session window — a finer bucket than the 24h chart so a short run
         // still reads as a curve, not a handful of points.
-        let buckets = await repo.workoutHrBuckets(from: row.startTs, to: row.endTs, source: row.source)
-        let points = buckets.map { TrendPoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), value: $0.bpm) }
+        let points: [TrendPoint]
+        let zoneSet = profile.hrZoneSet
+        if let recordedSamples, !recordedSamples.isEmpty {
+            var previous: Int?
+            var segment = 0
+            points = recordedSamples.map { sample in
+                if let previous, sample.ts - previous > 10 { segment += 1 }
+                previous = sample.ts
+                return TrendPoint(date: Date(timeIntervalSince1970: TimeInterval(sample.ts)),
+                                  value: Double(sample.bpm), segment: String(segment))
+            }
+        } else {
+            let buckets = await repo.workoutHrBuckets(from: row.startTs, to: row.endTs, source: row.source)
+            points = buckets.map { TrendPoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), value: $0.bpm) }
+        }
 
         // Zones: prefer the imported per-workout percentages (a WHOOP-computed split), and only fall
         // back to deriving zone-minutes from the strap's own raw HR when the row has none — so we
         // never overwrite a real imported split with an on-device approximation.
         var minutes: [Double]?
+        var belowMinutes: Double?
         var fromImport = false
         if let pct = WorkoutZones.percents(row.zonesJSON) {
-            let durMin = (row.durationS ?? Double(row.endTs - row.startTs)) / 60.0
+            let durMin = durationS / 60.0
             if durMin > 0 {
                 minutes = pct.map { durMin * $0 / 100.0 }
                 fromImport = true
             }
         }
         if minutes == nil {
-            minutes = await repo.workoutZoneMinutes(from: row.startTs, to: row.endTs, zoneSet: profile.hrZoneSet,
+            let time: TimeInZone?
+            if let recordedSamples, !recordedSamples.isEmpty {
+                time = HRZones.timeInZone(recordedSamples, zoneSet: zoneSet)
+            } else {
+                time = await repo.workoutTimeInZone(from: row.startTs, to: row.endTs, zoneSet: zoneSet,
                                                     source: row.source)
+            }
+            minutes = time?.seconds.map { $0 / 60 }
+            belowMinutes = time.map { $0.belowZone1 / 60 }
         }
 
-        let hrr = await repo.workoutHeartRateRecovery(
+        await MainActor.run {
+            self.route = routePoints
+            self.hrPoints = points
+            self.zoneMinutes = minutes
+            self.belowZoneMinutes = belowMinutes
+            self.zonesFromImport = fromImport
+            self.loaded = true
+        }
+
+        async let hrr = repo.workoutHeartRateRecovery(
             from: row.startTs, to: row.endTs, maxHR: Double(profile.hrMax), source: row.source)
+        let workoutDay = Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
+        async let resolvedEffort = repo.resolvedSeries(key: "strain", source: Repository.whoopSource,
+                                                       from: workoutDay, to: workoutDay)
 
         // Steps for an on-foot session (#398), computed at display time over the exact window so it
         // "fills in after sync": prefer the strap's own counter (MG/5.0) once it has offloaded the window,
@@ -146,10 +257,9 @@ struct WorkoutDetailView: View {
         // window stays "–" rather than a fabricated 0.
         var stepReadout: StepReadout? = nil
         if WorkoutCatalog.isOnFoot(row.sport) {
-            if let ticks = await repo.strapStepTicks(from: row.startTs, to: row.endTs) {
-                // Same per-user ticks-per-step calibration the daily total applies (#139), floor 0.5.
-                let scaled = Int((Double(ticks) / max(profile.stepTicksPerStep, 0.5)).rounded())
-                if scaled > 0 { stepReadout = StepReadout(count: scaled, fromStrap: true) }
+            if let counted = await repo.strapSteps(from: row.startTs, to: row.endTs,
+                                                   ticksPerStep: profile.stepTicksPerStep) {
+                stepReadout = StepReadout(count: counted, fromStrap: true)
             }
             if stepReadout == nil,
                let ped = await WorkoutPedometer.steps(fromSec: row.startTs, toSec: row.endTs), ped > 0 {
@@ -157,15 +267,32 @@ struct WorkoutDetailView: View {
             }
         }
 
-        await MainActor.run {
-            self.route = routePoints
-            self.hrPoints = points
-            self.zoneMinutes = minutes
-            self.zonesFromImport = fromImport
-            self.heartRateRecovery = hrr
-            self.steps = stepReadout
-            self.loaded = true
+        var effort = await resolvedEffort.points.first { $0.day == workoutDay }?.value
+        if recordedSamples != nil {
+            // Just finished: the stored score predates this session, so it read as if the workout had added
+            // nothing. Score the day so far the way the live screen does.
+            let tracker = DayEffortTracker()
+            await tracker.refresh(repo: repo, profile: profile)
+            if let current = tracker.current { effort = current / UnitFormatter.effortScaleFactor }
         }
+        let recovery = await hrr
+        await MainActor.run {
+            self.dailyEffort = PerformanceContext.finite(effort)
+            self.heartRateRecovery = recovery
+            self.steps = stepReadout
+        }
+
+        #if os(iOS)
+        // Last: the page is complete without it, and it reads a month of sessions.
+        let sport = WorkoutSource.sportKey(row.sport)
+        var earlier = await repo.workoutRows(from: row.startTs - WorkoutComparison.days * 86_400, to: row.startTs)
+            .filter { WorkoutSource.sportKey($0.sport) == sport }
+        if WorkoutCatalog.isOnFoot(row.sport) {
+            earlier = await repo.withStrapSteps(earlier, ticksPerStep: profile.stepTicksPerStep)
+        }
+        let found = WorkoutComparison.build(for: row, among: earlier)
+        await MainActor.run { self.comparison = found }
+        #endif
     }
 
     // MARK: - Heart-rate recovery (#516)
@@ -213,31 +340,42 @@ struct WorkoutDetailView: View {
 
     // MARK: - Header
 
+    #if !os(iOS)
     private var headerCard: some View {
-        NoopCard(tint: StrandPalette.effortColor) {
-            HStack(alignment: .center, spacing: 14) {
-                Image(systemName: sportSymbol(row.sport))
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(StrandPalette.effortColor)
-                    .frame(width: 44, height: 44)
-                    .background(StrandPalette.effortColor.opacity(0.14),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(WorkoutSource.displaySport(row.sport))
-                        .font(StrandFont.title2)
-                        .foregroundStyle(StrandPalette.textPrimary)
-                        .lineLimit(1)
-                    Text("\(dateLabel(row.startTs)) · \(timeRangeLabel(row.startTs, row.endTs))")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                }
-                Spacer(minLength: 0)
-                sourceBadge(row.source)
+        NoopCard(tint: effortTint) { headerRow }
+    }
+    #endif
+
+    /// Sport, date and times. The Mac page also states the sport as its title, so one line is enough there.
+    private var headerRow: some View {
+        #if os(iOS)
+        let sportLines = 2
+        #else
+        let sportLines = 1
+        #endif
+        return HStack(alignment: .center, spacing: 14) {
+            Image(systemName: sportSymbol(row.sport))
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(effortTint)
+                .frame(width: 44, height: 44)
+                .background(effortTint.opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(WorkoutSource.localizedSport(row.sport))
+                    .font(StrandFont.title2)
+                    .foregroundStyle(StrandPalette.textPrimary)
+                    .lineLimit(sportLines)
+                Text("\(dateLabel(row.startTs)) · \(timeRangeLabel(row.startTs, row.endTs))")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
             }
+            Spacer(minLength: 0)
+            sourceBadge(row.source)
         }
     }
 
+    #if !os(iOS)
     // MARK: - Stat strip
 
     @ViewBuilder private var statStrip: some View {
@@ -246,7 +384,7 @@ struct WorkoutDetailView: View {
             StatTile(label: "Duration",
                      value: durationLabel(row.durationS),
                      caption: String(localized: "active"),
-                     accent: StrandPalette.effortColor)
+                     accent: effortTint)
             StatTile(label: "Avg HR",
                      value: row.avgHr.map { "\($0)" } ?? "–",
                      caption: row.avgHr != nil ? "bpm" : nil,
@@ -267,15 +405,16 @@ struct WorkoutDetailView: View {
             }
             // Steps for an on-foot sport (#398). Shown for the on-foot set even before the value lands, so
             // the tile doesn't pop in; "–" until a source has data. Caption is honest about the source.
-            if WorkoutCatalog.isOnFoot(row.sport) {
+            if row.steps != nil || WorkoutCatalog.isOnFoot(row.sport) {
                 StatTile(label: "Steps",
-                         value: steps.map { grouped(Double($0.count)) } ?? "–",
+                         value: steps.map { grouped(Double($0.count)) } ?? row.steps.map { grouped(Double($0)) } ?? "–",
                          caption: steps.map { $0.fromStrap ? String(localized: "strap")
                                                           : String(localized: "phone") },
                          accent: steps != nil ? StrandPalette.metricCyan : StrandPalette.textTertiary)
             }
         }
     }
+    #endif
 
     // MARK: - GPS route (#524)
 
@@ -287,7 +426,7 @@ struct WorkoutDetailView: View {
             VStack(alignment: .leading, spacing: NoopMetrics.gap) {
                 SectionHeader("Route", overline: routeOriginLabel,
                               trailing: distanceLabel(row.distanceM))
-                NoopCard(padding: 0, tint: StrandPalette.effortColor) {
+                NoopCard(padding: 0, tint: effortTint) {
                     VStack(alignment: .leading, spacing: 0) {
                         WorkoutRouteMap(points: route)
                             .frame(height: 220)
@@ -297,7 +436,7 @@ struct WorkoutDetailView: View {
                         HStack(spacing: 0) {
                             routeStat(String(localized: "Distance"), distanceLabel(row.distanceM),
                                       tint: StrandPalette.metricCyan)
-                            routeStat(String(localized: "Avg pace"), paceLabel, tint: StrandPalette.effortBright)
+                            routeStat(String(localized: "Avg pace"), paceLabel, tint: paceTint)
                             routeStat(String(localized: "Points"), "\(route.count)", tint: StrandPalette.textSecondary)
                         }
                         .padding(NoopMetrics.cardPadding)
@@ -348,6 +487,14 @@ struct WorkoutDetailView: View {
         }
     }
 
+    private var paceTint: Color {
+        #if os(iOS)
+        return effortTint
+        #else
+        return StrandPalette.effortBright
+        #endif
+    }
+
     private func routeStat(_ title: String, _ value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title.uppercased()).strandOverline()
@@ -371,7 +518,7 @@ struct WorkoutDetailView: View {
 
     private var routeAccessibilityLabel: String {
         let dist = distanceLabel(row.distanceM)
-        return String(localized: "Map of your \(WorkoutSource.displaySport(row.sport)) route, \(dist).")
+        return String(localized: "Map of your \(WorkoutSource.localizedSport(row.sport)) route, \(dist).")
     }
 
     /// #1205: the route card's overline and description must be honest about where the route came
@@ -409,23 +556,24 @@ struct WorkoutDetailView: View {
             let values = hrPoints.map(\.value)
             let lo = max(0, (values.min() ?? 60) - 8)
             let hi = (values.max() ?? 180) + 8
+            #if os(iOS)
+            // Average and peak are stated once, in the key statistics.
+            PerformancePanel {
+                VStack(alignment: .leading, spacing: NoopMetrics.space3) {
+                    Text("Heart rate").font(StrandFont.overline).tracking(PerformanceDesign.labelTracking)
+                        .textCase(.uppercase).foregroundStyle(StrandPalette.textSecondary)
+                    hrCurve(lo...hi)
+                }
+            }
+            #else
             VStack(alignment: .leading, spacing: NoopMetrics.gap) {
                 ChartCard(
                     title: "HEART RATE",
                     subtitle: String(localized: "Beats per minute across the session"),
                     trailing: row.avgHr.map { String(localized: "avg \($0)") },
-                    tint: StrandPalette.effortColor
+                    tint: effortTint
                 ) {
-                    TrendChart(
-                        points: hrPoints,
-                        gradient: StrandPalette.effortGradient,
-                        valueRange: lo...hi,
-                        showsArea: true,
-                        valueFormat: { String(localized: "\(Int($0.rounded())) bpm") },
-                        dateFormat: { Self.tooltipTime.string(from: $0) },
-                        accessibilityLabel: String(localized: "Heart rate during \(WorkoutSource.displaySport(row.sport))"),
-                        workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs))
-                    )
+                    hrCurve(lo...hi)
                 } footer: {
                     ChartFooter([
                         ("Avg", row.avgHr.map { String(localized: "\($0) bpm") } ?? "–"),
@@ -433,21 +581,48 @@ struct WorkoutDetailView: View {
                         ("Low", String(localized: "\(Int((values.min() ?? 0).rounded())) bpm")),
                     ])
                 }
-                // #18: the row's Avg HR can be EDITED on the manual sheet while the graph, zones and Effort
-                // stay from the recorded session (preservingCaptured keeps the captured strain/zones). When
-                // the typed average disagrees materially with this trace's own mean AND the row carries that
-                // captured strain/zones, say so plainly. We do NOT re-score from the typed number.
-                if avgHrEditedDisclosure(traceMean: values.reduce(0, +) / Double(values.count)) {
-                    Text("The average above was edited. The graph, zones and Effort stay from the recorded session.")
-                        .font(StrandFont.footnote)
-                        .foregroundStyle(StrandPalette.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                editedAverageNote
             }
+            #endif
         } else if loaded {
             NoopCard {
                 emptyNote("No heart-rate samples were recorded over this session's window.")
             }
+        }
+    }
+
+    private func hrCurve(_ range: ClosedRange<Double>) -> some View {
+        TrendChart(
+            points: hrPoints,
+            gradient: curveGradient,
+            valueRange: range,
+            showsArea: true,
+            valueFormat: { String(localized: "\(Int($0.rounded())) bpm") },
+            dateFormat: { Self.tooltipTime.string(from: $0) },
+            accessibilityLabel: String(localized: "Heart rate during \(WorkoutSource.localizedSport(row.sport))"),
+            workoutTimeAxis: Date(timeIntervalSince1970: TimeInterval(row.startTs))...Date(timeIntervalSince1970: TimeInterval(row.endTs))
+        )
+    }
+
+    /// The Mac keeps its amber ramp for a stored session; everywhere else the line is the one Effort colour.
+    private var curveGradient: Gradient {
+        #if !os(iOS)
+        if recordedSamples == nil { return StrandPalette.effortGradient }
+        #endif
+        return Gradient(colors: [effortTint, effortTint])
+    }
+
+    /// #18: the row's Avg HR can be EDITED on the manual sheet while the graph, zones and Effort
+    /// stay from the recorded session (preservingCaptured keeps the captured strain/zones). When
+    /// the typed average disagrees materially with this trace's own mean AND the row carries that
+    /// captured strain/zones, say so plainly. We do NOT re-score from the typed number.
+    @ViewBuilder private var editedAverageNote: some View {
+        if hrPoints.count > 1,
+           avgHrEditedDisclosure(traceMean: hrPoints.reduce(0) { $0 + $1.value } / Double(hrPoints.count)) {
+            Text("The average above was edited. The graph, zones and Effort stay from the recorded session.")
+                .font(StrandFont.footnote)
+                .foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -460,6 +635,7 @@ struct WorkoutDetailView: View {
         return abs(Double(avg) - traceMean) > 3
     }
 
+    #if !os(iOS)
     // MARK: - HR zones
 
     @ViewBuilder private var zonesCard: some View {
@@ -470,14 +646,14 @@ struct WorkoutDetailView: View {
                 SectionHeader("HR Zones",
                               overline: zonesFromImport ? "Whoop import" : "From strap HR",
                               trailing: String(localized: "\(Int(total.rounded()))m in zone"))
-                NoopCard(tint: StrandPalette.effortColor) {
+                NoopCard(tint: effortTint) {
                     VStack(alignment: .leading, spacing: 12) {
                         GeometryReader { geo in
                             HStack(spacing: 2) {
                                 ForEach(0..<5, id: \.self) { i in
                                     Rectangle()
                                         .fill(StrandPalette.hrZoneColor(i + 1))
-                                        .frame(width: max(0, CGFloat(z[i] / total) * geo.size.width))
+                                        .frame(width: max(0, CGFloat(z[i] / total) * (geo.size.width - 8)))
                                         .overlay {
                                             if i == busiest {
                                                 Rectangle()
@@ -492,14 +668,12 @@ struct WorkoutDetailView: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(String(localized: "Heart-rate zone split: \((1...5).map { String(localized: "zone \($0) \(Int((z[$0 - 1] / total * 100).rounded())) percent") }.joined(separator: ", "))"))
                         Divider().overlay(StrandPalette.hairline)
-                        HStack(spacing: 0) {
-                            ForEach(0..<5, id: \.self) { i in
-                                zoneStat(i + 1, minutes: z[i], total: total)
-                            }
+                        ForEach(1...5, id: \.self) { zone in
+                            zoneStat(zone, minutes: z[zone - 1], total: total)
                         }
                         Text(zonesFromImport
                              ? "WHOOP's imported per-zone split for this session."
-                             : "Time in each %HRmax zone, derived from the strap's heart rate over this window (approximate).")
+                             : "Estimated from recorded heart rate. Percentages are based on time in zones 1–5.")
                             .font(StrandFont.footnote)
                             .foregroundStyle(StrandPalette.textTertiary)
                     }
@@ -509,21 +683,25 @@ struct WorkoutDetailView: View {
     }
 
     private func zoneStat(_ zone: Int, minutes: Double, total: Double) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(StrandPalette.hrZoneColor(zone))
-                    .frame(width: 9, height: 9)
-                Text("Z\(zone)" as String).strandOverline()
+        HStack(spacing: NoopMetrics.space2) {
+            Circle().fill(StrandPalette.hrZoneColor(zone))
+                .frame(width: NoopMetrics.space2, height: NoopMetrics.space2)
+            Text(String(localized: "Zone \(zone)"))
+                .font(StrandFont.subhead)
+            if !zonesFromImport, let band = profile.hrZoneSet.zones.first(where: { $0.number == zone }) {
+                let lower = Int(band.lower.rounded(.up))
+                let upper = Int(band.upper.rounded(.up)) - 1
+                Text(zone == 5 ? String(localized: "≥\(lower) bpm") : String(localized: "\(lower)–\(upper) bpm"))
+                    .foregroundStyle(StrandPalette.textSecondary)
             }
-            Text("\(Int((minutes / max(total, 0.001) * 100).rounded()))%")
-                .font(StrandFont.number(15))
-                .foregroundStyle(StrandPalette.textPrimary)
+            Spacer()
             Text(durationLabel(minutes * 60))
-                .font(StrandFont.footnote)
-                .foregroundStyle(StrandPalette.textTertiary)
+            Text(minutes / total, format: .percent.precision(.fractionLength(0)))
+                .foregroundStyle(StrandPalette.textSecondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(StrandFont.footnote)
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Effort contribution
@@ -536,40 +714,48 @@ struct WorkoutDetailView: View {
         let displayValue = UnitFormatter.effortValue(strain, scale: effortScale)
         let scaleMax: Double = effortScale == .whoop ? 21 : 100
         let fraction = max(0, min(1, displayValue / scaleMax))
+        let scaleCaption = String(localized: "of \(UnitFormatter.effortScaleMax(effortScale))")
+        let effortLabel = String(localized: "Effort \(UnitFormatter.effortDisplay(strain, scale: effortScale))")
         return VStack(alignment: .leading, spacing: NoopMetrics.gap) {
             SectionHeader("Effort", overline: "This session")
-            NoopCard(tint: StrandPalette.effortColor) {
+            NoopCard(tint: effortTint) {
                 HStack(alignment: .center, spacing: 18) {
                     ZStack {
                         // Static (posed) vessel — a compact liquid gauge inside a card, so it costs a single
                         // cached frame rather than a live canvas (same call as Trends' pip vessels).
-                        LiquidVessel(value: fraction, tint: StrandPalette.effortColor, animated: false)
+                        LiquidVessel(value: fraction, tint: effortTint, animated: false)
                             .frame(width: 88, height: 88)
                         VStack(spacing: 0) {
                             // The session's Effort contribution ticks up to its value — the NOOP signature.
                             CountUpText(value: displayValue,
-                                        format: { String(format: "%.1f", $0) },
+                                        format: { UnitFormatter.decimal($0) },
                                         font: StrandFont.rounded(28),
                                         color: StrandPalette.textPrimary)
                                 .shadow(color: .black.opacity(0.5), radius: 5, y: 1)
-                            Text(effortScale == .whoop ? "of 21" : "of 100")
+                            Text(scaleCaption)
                                 .font(StrandFont.caption)
                                 .foregroundStyle(StrandPalette.textSecondary)
                         }
                         .allowsHitTesting(false)
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(String(localized: "Effort \(UnitFormatter.effortDisplay(strain, scale: effortScale)) \(effortScale == .whoop ? "of 21" : "of 100")"))
+                    .accessibilityLabel([effortLabel, scaleCaption].joined(separator: " "))
                     Spacer(minLength: 0)
-                    Text("This session's contribution to the day's Effort, as captured during the workout.")
-                        .font(StrandFont.subhead)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 240, alignment: .leading)
+                    VStack(alignment: .leading, spacing: NoopMetrics.space1) {
+                        Text("Workout contribution to daily effort")
+                        if let dailyEffort {
+                            Text(String(localized: "Recorded daily effort \(UnitFormatter.effortDisplay(dailyEffort, scale: effortScale))"))
+                        }
+                    }
+                    .font(StrandFont.subhead)
+                    .foregroundStyle(StrandPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 240, alignment: .leading)
                 }
             }
         }
     }
+    #endif
 
     // MARK: - Bits
 
@@ -596,10 +782,11 @@ struct WorkoutDetailView: View {
 
     // MARK: - Formatting (kept local, matching WorkoutsView's rhythm)
 
+    /// In the app's language and the device's date order: this is a title people read, not a key.
     private static let dateFmt: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "EEEE d MMM yyyy"
+        f.locale = AppLanguage.activeLocale
+        f.setLocalizedDateFormatFromTemplate("EEEEdMMMyyyy")
         return f
     }()
     /// #1821: routed through AppClock so the Clock format setting reaches this label. Was a `static
@@ -697,8 +884,8 @@ struct WorkoutRouteMap: RouteMapRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let r = MKPolylineRenderer(polyline: line)
-            // Effort-amber world, matching the rest of the workout detail. A platform colour (the
-            // renderer needs a UIColor/NSColor, not a SwiftUI Color); kept close to the Effort accent.
+            // The Effort colour of the rest of the page: blue on the iPhone, amber on the Mac. A platform colour
+            // (the renderer needs a UIColor/NSColor, not a SwiftUI Color).
             r.strokeColor = RoutePlatformColor.effort
             r.lineWidth = 4
             r.lineJoin = .round
@@ -718,11 +905,11 @@ struct WorkoutRouteMap: RouteMapRepresentable {
     #endif
 }
 
-/// The route stroke colour as a platform colour (MapKit's renderer can't take a SwiftUI `Color`). A fixed
-/// Effort-amber so it reads in the same colour world as the rest of the screen on both platforms.
+/// The route stroke colour as a platform colour (MapKit's renderer can't take a SwiftUI `Color`), in the same
+/// colour world as the rest of the screen on each platform.
 private enum RoutePlatformColor {
     #if canImport(UIKit)
-    static let effort = UIColor(red: 0.98, green: 0.62, blue: 0.16, alpha: 1.0)
+    static let effort = UIColor(PerformanceDesign.effort)
     #elseif canImport(AppKit)
     static let effort = NSColor(red: 0.98, green: 0.62, blue: 0.16, alpha: 1.0)
     #endif

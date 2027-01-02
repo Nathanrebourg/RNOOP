@@ -52,14 +52,18 @@ enum StressDayCurve {
     /// read it: the iOS widget, which maps it into its own `StressPoint`, and the Today host card,
     /// which hands `timeline` straight to `DaytimeLoadLine`. Keeping the widget's type here would have
     /// kept this file iOS-only, and the Today card is shared with macOS.
+    ///
+    /// `dayStart` is for a screen whose day turns at 04:00 rather than at midnight: without it the curve restarted at
+    /// 00:00 and the day still on screen lost everything it had recorded. The window never runs past that day's end.
     @MainActor
     static func today(repo: Repository, now: Date = Date(),
                       calendar: Calendar = .current,
-                      personalBaseline: Bool = false) async -> (result: DaytimeStress.Result, day: Int)? {
-        let startOfDay = calendar.startOfDay(for: now)
+                      personalBaseline: Bool = false,
+                      dayStart: Date? = nil) async -> (result: DaytimeStress.Result, day: Int)? {
+        let startOfDay = dayStart ?? calendar.startOfDay(for: now)
         let from = Int(startOfDay.timeIntervalSince1970)
-        let to = Int(now.timeIntervalSince1970)
-        let day = localDayNumber(now, calendar: calendar)
+        let to = Int(lastSecond(of: startOfDay, now: now, calendar: calendar).timeIntervalSince1970)
+        let day = localDayNumber(startOfDay, calendar: calendar)
 
         // UNION, and per source id rather than collapsed into one pair. A gate narrower than the read
         // it guards is worse than none: `hrSamples` below walks every raw source, so a witness that
@@ -122,6 +126,12 @@ enum StressDayCurve {
         memos[personalBaseline] = Memo(fingerprint: fingerprint, day: day,
                                        personalBaseline: personalBaseline, result: scored)
         return (scored, day)
+    }
+
+    /// `now`, or the last second of the day that began at `dayStart` once that day is over.
+    static func lastSecond(of dayStart: Date, now: Date, calendar: Calendar = .current) -> Date {
+        guard let next = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return now }
+        return min(now, calendar.startOfDay(for: next).addingTimeInterval(-1))
     }
 
     /// Days since the epoch on the LOCAL calendar.

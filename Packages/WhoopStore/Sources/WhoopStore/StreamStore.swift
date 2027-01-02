@@ -192,6 +192,17 @@ extension WhoopStore {
         }
     }
 
+    /// Registers a device only when it has no row yet, preserving metadata discovered by BLE.
+    public func insertDeviceIfMissing(id: String, mac: String?, name: String?) async throws {
+        let now = Int(Date().timeIntervalSince1970)
+        try syncWrite { db in
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO device (id, mac, name, firstSeen, lastSeen)
+                VALUES (?, ?, ?, ?, ?)
+                """, arguments: [id, mac, name, now, now])
+        }
+    }
+
     /// Idempotent upsert of decoded streams by natural key. Returns the number of rows
     /// ACTUALLY inserted per stream (0 for rows that already existed).
     ///
@@ -896,6 +907,11 @@ extension WhoopStore {
         try syncWrite { db in
             try db.execute(sql: "UPDATE rrInterval SET tsSuspect = 1 WHERE ts > ?", arguments: [nowSeconds])
         }
+    }
+
+    /// Rename a table, so that reading it throws the way a protected file does on a locked phone. Test-only.
+    public func renameTableForTest(_ table: String, to name: String) async throws {
+        try syncWrite { db in try db.execute(sql: "ALTER TABLE \(table) RENAME TO \(name)") }
     }
 
     /// Every STORED R-R row for a device as `(ts, tsSuspect)`, bypassing the scoring read's filter — so a

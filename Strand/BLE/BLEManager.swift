@@ -2834,6 +2834,12 @@ public final class BLEManager: NSObject, ObservableObject {
         let persistedSensorRows = (backfiller?.sessionRowsPersisted ?? 0) > 0
         if persistedSensorRows { consecutiveEmptyOffloads = 0 }
         else if consecutiveAutoContinues == 0 { consecutiveEmptyOffloads += 1 }
+        // NROOP: a session that ended on the idle cap but BANKED real sensor rows did sync data (a 5/MG and a
+        // WHOOP 4.0 routinely end a productive offload on the timeout, #1466). Stamp the "synced" time so the
+        // Devices card does not read "14 h ago" while history is landing. Only real persisted rows count.
+        if reason == "timeout", persistedSensorRows {
+            state.lastSyncedAt = Date().timeIntervalSince1970
+        }
         if reason == "HISTORY_COMPLETE" {
             state.lastSyncedAt = Date().timeIntervalSince1970
             // #77 / #91: a sync that COMPLETED but discarded records must not read as a clean
@@ -5046,11 +5052,24 @@ public final class BLEManager: NSObject, ObservableObject {
     }
 
     /// The on-connect offload kick, shared by both families' handshakes. Consumes any pending shortcut request.
-    private func requestConnectSync() {
+    private func requestConnectSync(attempt: Int = 0) {
         let trigger = Self.connectSyncTrigger(pendingManualRequestedAt: pendingManualSyncRequestedAt, now: Date())
         pendingManualSyncRequestedAt = nil
         if trigger == .manual { log("Sync now: running the sync requested before the link was ready.") }
         requestSync(trigger)
+        // NROOP: the on-connect kick was one-shot. If it was declined because the link was not fully ready
+        // (not bonded yet / handshake still settling), retry a few times instead of waiting for the 15-min
+        // timer. Each retry goes through the same gated requestSync (the 90 s floor still applies), so a
+        // recent sync is never repeated and nothing about how records are dated changes.
+        guard !backfilling, attempt < 3 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.state.connected, !self.backfilling else { return }
+            let last = UserDefaults.standard.object(forKey: BLEManager.backfillLastAtKey) as? Double
+            // Stop once a sync has run recently (the floor would decline anyway): only retry a kick that never ran.
+            if let last, Date().timeIntervalSince1970 - last < BackfillPolicy.eventFloorSeconds { return }
+            self.log("Backfill: on-connect sync did not start — retry \(attempt + 1)/3")
+            self.requestConnectSync(attempt: attempt + 1)
+        }
     }
 
     // MARK: Helpers

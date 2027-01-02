@@ -52,6 +52,34 @@ enum WorkoutSource: Equatable {
         return splitCamelCase(sport)
     }
 
+    /// Stable catalogue lookup key (`sport.<slug>`) for a sport name, avoiding collisions with
+    /// generic UI keys (e.g. "Running" -> "En cours").
+    static func sportLocalizationKey(_ sport: String) -> String {
+        let words = splitCamelCase(sport).lowercased()
+        var slug = ""
+        var lastUnderscore = false
+        for ch in words {
+            if ch.isLetter || ch.isNumber {
+                slug.append(ch)
+                lastUnderscore = false
+            } else if !slug.isEmpty && !lastUnderscore {
+                slug.append("_")
+                lastUnderscore = true
+            }
+        }
+        while slug.hasSuffix("_") { slug.removeLast() }
+        return "sport.\(slug)"
+    }
+
+    /// Display-only localized sport name for UI surfaces. Never use for filter keys or storage.
+    static func localizedSport(_ sport: String) -> String {
+        if sport == "detected" { return String(localized: "Activity") }
+        let display = splitCamelCase(sport)
+        let key = sportLocalizationKey(sport)
+        let localized = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
+        return localized == key ? display : localized
+    }
+
     /// The camelCase splitter shared by the display and KEY paths. Deliberately NOT localized: the
     /// key path below must be locale-stable.
     private static func splitCamelCase(_ sport: String) -> String {

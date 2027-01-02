@@ -47,4 +47,10 @@ enum ActiveWorkoutClock {
             ? String(format: "%d:%02d:%02d", h, m, s)
             : String(format: "%d:%02d", m, s)
     }
+
+    /// Always `H:MM:SS`, for a finished session shown where "4:28" would read as hours and minutes.
+    static func full(_ seconds: Int) -> String {
+        let total = max(0, seconds)
+        return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+    }
 }

@@ -20,12 +20,16 @@ enum WindDownNudge {
         static let enabled = "windDown.enabled"
         static let sleepNeed = "windDown.sleepNeedMinutes"   // default 8h
         static let lead = "windDown.leadMinutes"             // default 30m
-        static let wake = "windDown.wakeMinutes"             // earliest wake, minutes since midnight
+        static let wake = WindDownNudge.wakeKey              // earliest wake, minutes since midnight
         // PR#554 (MumiZed) — per-day wake overrides. A JSON map of {weekday(1=Sun…7=Sat): wakeMinutes}.
         // Empty / no entry for a day = that day uses the default `wakeMinutes`, so the feature is purely
         // additive (no override → exactly the old single-time behaviour).
-        static let perDayWake = "windDown.perDayWakeMinutes"
+        static let perDayWake = WindDownNudge.perDayWakeKey
     }
+
+    /// The two wake-time keys, open so a card showing the chosen time can follow a change made elsewhere.
+    static let wakeKey = "windDown.wakeMinutes"
+    static let perDayWakeKey = "windDown.perDayWakeMinutes"
 
     static var isEnabled: Bool { UserDefaults.standard.bool(forKey: K.enabled) }
 
@@ -64,6 +68,13 @@ enum WindDownNudge {
     /// default `wakeMinutes`. The single source of truth both the schedule and the UI read, so they agree.
     static func wakeMinutes(forWeekday weekday: Int) -> Int {
         perDayWakeOverrides[weekday] ?? wakeMinutes
+    }
+
+    /// The wake time the user really chose for that weekday, nil when they never set one. `wakeMinutes` answers
+    /// 07:00 then, which is a fine default for a reminder and a wrong thing to show as somebody's wake time.
+    static func chosenWakeMinutes(forWeekday weekday: Int) -> Int? {
+        if let override = perDayWakeOverrides[weekday] { return override }
+        return UserDefaults.standard.object(forKey: K.wake) is Int ? wakeMinutes : nil
     }
 
     /// Whether ANY per-day override is set — drives whether scheduling fans out to 7 per-weekday triggers

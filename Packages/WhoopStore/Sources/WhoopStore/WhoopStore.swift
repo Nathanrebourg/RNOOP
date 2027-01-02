@@ -180,6 +180,17 @@ public actor WhoopStore {
         try dbWriter.read(block)
     }
 
+    /// `syncRead` without the actor, for the reads the screens issue. On the actor they queued behind a scoring
+    /// pass, one of its long raw reads at a time, although the pool can serve several at once: a Home load
+    /// measured 20 times slower while a pass was running. Reads still see every write that has returned.
+    ///
+    /// Only for `nonisolated` ASYNC functions: those leave the caller's actor, so a screen never blocks the
+    /// main thread on SQLite. A `nonisolated` function that is not async would run where it is called.
+    @inline(__always)
+    nonisolated func concurrentRead<T>(_ block: (Database) throws -> T) throws -> T {
+        try dbWriter.read(block)
+    }
+
     @inline(__always)
     func syncWrite<T>(_ block: (Database) throws -> T) throws -> T {
         try dbWriter.write(block)

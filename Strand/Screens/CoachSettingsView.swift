@@ -59,7 +59,10 @@ struct CoachSettingsView: View {
         }
         // Opening this screen is the moment a stale catalogue is worth refreshing: a key exists here by
         // definition, and the picker above is about to be read. Rate-limited and silent on failure.
-        .task { if refreshModelsOnOpen { await coach.refreshModelsIfStale() } }
+        .task {
+            coach.refreshOnDeviceAvailability()
+            if refreshModelsOnOpen { await coach.refreshModelsIfStale() }
+        }
     }
 
     /// Which model answers, and the control that refreshes the list of them.
@@ -77,30 +80,42 @@ struct CoachSettingsView: View {
     private var modelBar: some View {
         NoopCard(padding: 14, tint: StrandPalette.chargeColor) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("\(coach.provider.displayName) · \(coach.model)")
+                if coach.provider.isOnDevice {
+                    Text(coach.provider.displayName)
                         .font(StrandFont.subhead).foregroundStyle(StrandPalette.textPrimary)
-                    Spacer(minLength: 8)
-                    Button {
-                        Task { await coach.refreshModels() }
-                    } label: {
-                        Label("Refresh models", systemImage: "arrow.clockwise")
-                            .font(StrandFont.footnote)
-                            .labelStyle(.titleAndIcon)
+                    Label(
+                        coach.onDeviceStatus.userMessage,
+                        systemImage: coach.onDeviceStatus.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                    )
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(coach.onDeviceStatus.isAvailable ? StrandPalette.statusPositive : StrandPalette.statusWarning)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack {
+                        Text(coach.model.isEmpty ? coach.provider.displayName : "\(coach.provider.displayName) · \(coach.model)")
+                            .font(StrandFont.subhead).foregroundStyle(StrandPalette.textPrimary)
+                        Spacer(minLength: 8)
+                        Button {
+                            Task { await coach.refreshModels() }
+                        } label: {
+                            Label("Refresh models", systemImage: "arrow.clockwise")
+                                .font(StrandFont.footnote)
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(StrandPalette.accent)
+                        .disabled(!coach.hasKey)
+                        .accessibilityLabel("Refresh models from provider")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(StrandPalette.accent)
-                    .disabled(!coach.hasKey)
-                    .accessibilityLabel("Refresh models from provider")
-                }
-                Picker("Model", selection: $coach.model) {
-                    ForEach(coach.availableModels, id: \.self) { m in
-                        Text(m).tag(m)
+                    Picker("Model", selection: $coach.model) {
+                        ForEach(coach.availableModels, id: \.self) { m in
+                            Text(m).tag(m)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .accessibilityLabel("Model")
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .accessibilityLabel("Model")
             }
         }
     }

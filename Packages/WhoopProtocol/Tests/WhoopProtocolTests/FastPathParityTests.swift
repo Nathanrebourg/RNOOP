@@ -139,6 +139,11 @@ final class FastPathParityTests: XCTestCase {
     ///      property the pre-filter actually rests on, and it must hold even where the two disagree on the
     ///      name (frameTypeName returns nil for a short frame; parseFrame calls it "INVALID/FRAGMENT" — both
     ///      are "not EVENT", so the pre-filter skips exactly as the full parse would).
+    ///
+    /// `Backfiller.ingest` rests on the same second property for METADATA: it parses a frame in full only
+    /// when the peek says METADATA. A drift there would buffer a HISTORY_END as if it were a record, and the
+    /// strap would never be acknowledged. So the METADATA decision is pinned over the same frames, plus the
+    /// real 5/MG markers and damaged ones.
     func testFrameTypeNamePreFilterMatchesFullParse() throws {
         func check(_ frame: [UInt8], _ family: DeviceFamily, _ label: String) {
             let peek = frameTypeName(frame, family: family)
@@ -150,6 +155,12 @@ final class FastPathParityTests: XCTestCase {
             }
             // The contract the offload gesture pre-filter depends on: never drop/over-admit an EVENT.
             XCTAssertEqual(peek == "EVENT", full.typeName == "EVENT", "EVENT-decision drift at \(label)")
+            // The contract the offload state machine depends on: never miss a HISTORY_START/END/COMPLETE.
+            XCTAssertEqual(peek == "METADATA", full.typeName == "METADATA",
+                           "METADATA-decision drift at \(label)")
+            if peek != "METADATA" {
+                XCTAssertEqual(classifyHistoricalMeta(full), .other, "a skipped frame was a marker at \(label)")
+            }
         }
         for (i, frame) in try loadFrames("frames").enumerated() { check(frame, .whoop4, "frames.json #\(i)") }
         for (i, frame) in try loadFrames("historical_frames").enumerated() {
@@ -162,6 +173,23 @@ final class FastPathParityTests: XCTestCase {
         check([0xAA, 0x01, 0x02], .whoop4, "short (below the 11-byte min)")
         check([0x00, 0x18, 0x00, 0xff, 0x28, 0x02, 0x0f, 0x00], .whoop4, "wrong SOF")
         check(hexToBytes("aa010c000001"), .whoop5, "short 5/MG (below the 13-byte min)")
+        // The offload markers themselves: the real 5/MG frames (Whoop5HistoricalTests), then the same
+        // HISTORY_END cut short and with a flipped payload byte.
+        let whoop5End = hexToBytes("aa011c00010023d1316a0284a3266a0a373d00000041b601001000000000000044d21e3d")
+        let whoop5Start = hexToBytes("aa012c0001002cd1312c0184a3266ad7230d0000005200000000000000320000002600000001000000000000000b010034497926")
+        XCTAssertEqual(frameTypeName(whoop5End, family: .whoop5), "METADATA")
+        XCTAssertEqual(frameTypeName(whoop5Start, family: .whoop5), "METADATA")
+        check(whoop5End, .whoop5, "5/MG HISTORY_END")
+        check(whoop5Start, .whoop5, "5/MG HISTORY_START")
+        check(Array(whoop5End.dropLast(3)), .whoop5, "5/MG HISTORY_END, truncated trailer")
+        var flipped = whoop5End
+        flipped[12] ^= 0xFF
+        check(flipped, .whoop5, "5/MG HISTORY_END, flipped payload byte")
+        for cmd: UInt8 in 1...3 {
+            let marker = frameFromPayload([UInt8](repeating: 0, count: 14), type: 49, seq: 0, cmd: cmd)
+            XCTAssertEqual(frameTypeName(marker, family: .whoop4), "METADATA")
+            check(marker, .whoop4, "4.0 METADATA cmd \(cmd)")
+        }
     }
 
     /// The DEFAULT call is the fast path on both entry points, so every live/offload call site

@@ -63,6 +63,7 @@ extension WhoopStore {
                                arguments: [lo, hi])
                 rawDeleted += db.changesCount
             }
+            if rawDeleted > 0 { try Self.noteRawRewrite(db) }
 
             // (b) Computed rows. dailyMetric is keyed by a yyyy-MM-dd `day` text; sleepSession by an
             // integer `startTs`. A FUTURE-dated row is always implausible (a future day/ts can only come

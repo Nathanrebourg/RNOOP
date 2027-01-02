@@ -39,7 +39,7 @@ enum FusedRecordBuilder {
         }
         var rows: [FusedRow] = []
         var contributors = Set<FusionSource>()
-        for (key, label) in specs {
+        for (key, label) in specs where BloodOxygen.allows(key) {
             var seen = Set<FusionSource>()
             let inputs = sources.enumerated().compactMap { index, group -> FusionInput? in
                 guard !seen.contains(group.source) else { return nil }

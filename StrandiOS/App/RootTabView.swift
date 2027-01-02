@@ -121,7 +121,8 @@ struct RootTabView: View {
                 guard selectedTab != 0 else { return }
                 let dx = v.translation.width, dy = v.translation.height
                 guard abs(dx) > 60, abs(dx) > abs(dy) * 1.6 else { return }
-                let tabs = [0, 1, 2, 4]
+                // The tabs the bar shows. Activities (2) has no button there, so a swipe must not land on it.
+                let tabs = [0, 1, 4]
                 guard let current = tabs.firstIndex(of: selectedTab) else { return }
                 let next = tabs[min(tabs.count - 1, max(0, current + (dx < 0 ? 1 : -1)))]
                 if next != selectedTab {
@@ -182,7 +183,6 @@ struct RootTabView: View {
             .simultaneousGesture(tabSwipeGesture,
                                  including: tabPaths[selectedTab].isEmpty ? .all : .subviews)
         .task {
-            await repo.refresh()
             // Backup & Sync: on-launch catch-up (see RootView). Detached + utility priority so a
             // 100MB+ whole-DB ZIP never blocks startup; gated on the auto toggle (default OFF). (Must-fix #4.)
             let backupRepo = repo
@@ -408,7 +408,7 @@ struct RootTabView: View {
                     withAnimation(Self.sheetEase) { quickAction = picked }
                 }
             }
-            .presentationDetents([.height(344)])
+            .presentationDetents([.height(410)])
             .presentationDragIndicator(.hidden)
         case .live:
             quickScreen(LiveView())
@@ -418,6 +418,8 @@ struct RootTabView: View {
             quickScreen(InsightsView())
         case .breathe:
             quickScreen(BreathingView())
+        case .sleep:
+            ManualSleepEntry()
         }
     }
 
@@ -734,7 +736,7 @@ private struct MoreIndexRowLabel: View {
 /// The destinations the centre FAB can present. `.menu` is the action sheet itself; the rest
 /// route to existing screens. `Identifiable` so it drives `.sheet(item:)`.
 private enum QuickAction: Int, Identifiable {
-    case menu, live, workout, journal, breathe
+    case menu, live, workout, journal, breathe, sleep
     var id: Int { rawValue }
 }
 
@@ -765,6 +767,7 @@ private struct QuickActionSheet: View {
                 row("Live HR", icon: "waveform.path.ecg", tint: StrandPalette.metricRose) { onPick(.live) }
                 row("Start workout", icon: "figure.run", tint: StrandPalette.effortColor) { onPick(.workout) }
                 row("Log journal", icon: "square.and.pencil", tint: StrandPalette.accent) { onPick(.journal) }
+                row("Add sleep", icon: "moon.zzz", tint: StrandPalette.restColor) { onPick(.sleep) }
                 row("Breathe", icon: "wind", tint: StrandPalette.restColor) { onPick(.breathe) }
             }
             .padding(.horizontal, 16)

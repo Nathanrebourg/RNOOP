@@ -75,9 +75,7 @@ extension WidgetSnapshot {
         )
         let strain = day?.strain
         let effortDisplay: String? = strain.map { stored in
-            if effortScale == .whoop {
-                return String(format: "%.1f", UnitFormatter.effortValue(stored, scale: .whoop))
-            }
+            if effortScale == .whoop { return UnitFormatter.effortDisplay(stored, scale: .whoop) }
             return "\(Int(stored.rounded()))"
         }
         // #2040: today's stress curve. Self-gating on a cheap heart-rate fingerprint, so a publish that

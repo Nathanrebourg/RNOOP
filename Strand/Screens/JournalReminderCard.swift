@@ -16,6 +16,7 @@ import StrandDesign
 // NoopCard, NoopMetrics / StrandPalette / StrandFont tokens, matching the other Today cards.
 
 struct JournalReminderCard: View {
+    var showsBehaviorInsights = false
 
     @EnvironmentObject var repo: Repository
     @EnvironmentObject var router: NavRouter
@@ -37,7 +38,7 @@ struct JournalReminderCard: View {
         }
         // Re-read whenever a sync bumps refreshSeq or the toggle flips (mirrors AutoWorkoutCard's task id),
         // so the strip and the "logged today" state stay current after the user logs and comes back.
-        .task(id: JournalReminderLoadKey(seq: repo.refreshSeq, enabled: reminderEnabled)) {
+        .task(id: JournalReminderLoadKey(seq: repo.refreshSeq, journalSeq: repo.journalSeq, enabled: reminderEnabled)) {
             await reload()
         }
     }
@@ -46,6 +47,7 @@ struct JournalReminderCard: View {
         let keys = Self.dayKeys()
         let todayKey = keys.last ?? ""
         let todayLogged = logged.contains(todayKey)
+        let title = showsBehaviorInsights ? String(localized: "My journal") : String(localized: "Journal")
         // A recent PAST day with no entry — surfaces the tap-a-bar-to-backfill interaction once today is
         // done (#656). Accent while anything is actionable; calm secondary once fully caught up.
         let hasMissed = keys.contains { $0 != todayKey && !logged.contains($0) }
@@ -63,7 +65,7 @@ struct JournalReminderCard: View {
                         .font(.system(size: 18))
                         .foregroundStyle(StrandPalette.accent)
                         .accessibilityHidden(true)
-                    Text(String(localized: "Journal"))
+                    Text(title)
                         .font(StrandFont.headline)
                         .foregroundStyle(StrandPalette.textPrimary)
                     Spacer()
@@ -76,7 +78,7 @@ struct JournalReminderCard: View {
                 .onTapGesture { router.openJournal() }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(Text(String(localized: "Journal")))
+                .accessibilityLabel(Text(title))
                 .accessibilityHint(Text(String(localized: "Open journal")))
                 // The last-N-days strip: one equal-width bar per day, each its own tap target. Filled =
                 // logged; today is ringed. Tapping a bar deep-links the journal to that day (#656).
@@ -85,25 +87,74 @@ struct JournalReminderCard: View {
                         let key = keys[i]
                         let off = Self.stripDays - 1 - i          // keys[0] = 6 days ago … last = today
                         let isLogged = logged.contains(key)
-                        Color.clear
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 22)                    // taller invisible tap target
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(isLogged ? StrandPalette.accent : StrandPalette.textTertiary.opacity(0.22))
-                                    .frame(height: 10)
-                                    .overlay {
-                                        if off == 0, !isLogged {
-                                            RoundedRectangle(cornerRadius: 3)
-                                                .strokeBorder(StrandPalette.accent, lineWidth: 1)
+                        Group {
+                            if showsBehaviorInsights {
+                            VStack(spacing: 4) {
+                                Text(Self.weekdayLetter(offset: off))
+                                    .font(StrandFont.caption)
+                                    .foregroundStyle(off == 0 ? StrandPalette.textPrimary : StrandPalette.textSecondary)
+                                ZStack {
+                                    Circle()
+                                        .fill(isLogged ? PerformanceDesign.recoveryHigh : StrandPalette.surfaceInset)
+                                        .overlay {
+                                            if off == 0, !isLogged {
+                                                Circle().strokeBorder(PerformanceDesign.recoveryHigh, lineWidth: 1.5)
+                                            }
                                         }
+                                    if isLogged {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
                                     }
+                                }
+                                .frame(width: 24, height: 24)
                             }
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .contentShape(Rectangle())
                             .onTapGesture { router.openJournal(day: off) }
+                            .accessibilityElement(children: .combine)
                             .accessibilityAddTraits(.isButton)
                             .accessibilityLabel(Self.barLabel(off))
+                            .accessibilityValue(isLogged ? Text("Logged") : Text("Not logged"))
+                        } else {
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 22)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(isLogged ? StrandPalette.accent : StrandPalette.textTertiary.opacity(0.22))
+                                        .frame(height: 10)
+                                        .overlay {
+                                            if off == 0, !isLogged {
+                                                RoundedRectangle(cornerRadius: 3)
+                                                    .strokeBorder(StrandPalette.accent, lineWidth: 1)
+                                            }
+                                        }
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture { router.openJournal(day: off) }
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityLabel(Self.barLabel(off))
+                            }
+                        }
                     }
+                }
+                if showsBehaviorInsights {
+                    NavigationLink(value: TabRoute.behaviorInsights) {
+                        HStack {
+                            Label("Behaviors and recovery", systemImage: "chart.bar.xaxis")
+                                .font(StrandFont.subhead)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(StrandPalette.textTertiary)
+                        }
+                        .padding(.horizontal, NoopMetrics.space3)
+                        .padding(.vertical, NoopMetrics.space2)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(StrandPalette.surfaceInset))
+                    }
+                    .buttonStyle(.plain)
                 }
                 Text(subtitle)
                     .font(StrandFont.footnote)
@@ -133,6 +184,15 @@ struct JournalReminderCard: View {
 
     /// The `stripDays` local-day keys (yyyy-MM-dd), oldest → today, matching Android's `journalDayKey`
     /// (civil-day arithmetic via Calendar so a DST edge can't mislabel a day).
+    private static func weekdayLetter(offset: Int) -> String {
+        var cal = Calendar.current
+        cal.locale = AppClock.activeLocale
+        let date = cal.date(byAdding: .day, value: -offset, to: Date()) ?? Date()
+        let idx = cal.component(.weekday, from: date) - 1
+        let symbols = cal.veryShortWeekdaySymbols
+        return symbols.indices.contains(idx) ? symbols[idx] : ""
+    }
+
     private static func dayKeys() -> [String] {
         let cal = Calendar.current
         let today = Date()
@@ -145,5 +205,6 @@ struct JournalReminderCard: View {
 /// Reload key: a sync (seq) or toggle flip re-reads completion. Mirrors `AutoWorkoutLoadKey`.
 private struct JournalReminderLoadKey: Equatable {
     let seq: Int
+    let journalSeq: Int
     let enabled: Bool
 }

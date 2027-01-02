@@ -2189,7 +2189,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  (Tanaka) %HRmax zones — the same display zone model the Workouts screen uses for imported zone
      *  percentages, but from the strap's own samples so a session WITHOUT imported zones still gets a
      *  real time-in-zone split. null when the window carries no HR. age <= 0 falls back to 30 y.
-     *  Mirrors macOS Repository.workoutZoneMinutes. */
+     *  Mirrors macOS Repository.workoutTimeInZone. */
     suspend fun workoutZoneMinutes(
         from: Long,
         to: Long,

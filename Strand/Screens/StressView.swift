@@ -110,9 +110,10 @@ struct StressView: View {
     /// daily score's math, so this is the same proxy at a finer grain — never a new score.
     private func loadDaytime() async {
         let cal = Calendar.current
-        let startOfDay = cal.startOfDay(for: Date())
+        // The day the app calls today turns at 04:00, so the timeline must not restart at midnight.
+        let startOfDay = Repository.logicalDayStart(Date(), calendar: cal)
         let from = Int(startOfDay.timeIntervalSince1970)
-        let to = Int(Date().timeIntervalSince1970)
+        let to = Int(StressDayCurve.lastSecond(of: startOfDay, now: Date(), calendar: cal).timeIntervalSince1970)
         let tz = TimeZone.current.secondsFromGMT(for: Date())
 
         guard let hr = await StressLoadCancellation.read({

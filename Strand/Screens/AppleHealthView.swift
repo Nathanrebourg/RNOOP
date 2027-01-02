@@ -576,9 +576,11 @@ struct AppleHealthView: View {
             chartCard(title: "Heart rate variability", key: "hrv",
                       gradient: purpleGradient, fallback: 20...120,
                       fmt: { "\(Int($0.rounded())) ms" })
-            chartCard(title: "Blood oxygen", key: "spo2",
-                      gradient: cyanGradient, fallback: 90...100,
-                      fmt: { String(format: "%.1f%%", $0) })
+            if BloodOxygen.isShown {
+                chartCard(title: "Blood oxygen", key: "spo2",
+                          gradient: cyanGradient, fallback: 90...100,
+                          fmt: { String(format: "%.1f%%", $0) })
+            }
             chartCard(title: "Respiratory rate", key: "resp_rate",
                       gradient: accentGradient, fallback: 10...22,
                       fmt: { String(format: "%.1f rpm", $0) })

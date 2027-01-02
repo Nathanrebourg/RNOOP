@@ -167,4 +167,82 @@ final class DatabasePoolConcurrencyTests: XCTestCase {
     }
 
     private enum ConcurrencyTimeout: Error { case readBlockedOnWriter }
+
+    /// The other half of #755. The pool serves reads in parallel, but the store is an actor: a read that runs ON
+    /// it still queues behind whatever the actor is doing, a scoring pass reading nights of raw heart rate for
+    /// instance. Every read the Home, sleep and stress screens issue has to pass it by. The actor is held busy
+    /// here, and each of them must finish, with the right rows, before it is let go.
+    func testScreenReadsDoNotWaitForTheStoreActor() async throws {
+        let path = tempPath()
+        defer { removeDB(path) }
+        let store = try await WhoopStore(path: path)
+        let dev = "dev", day = "2026-11-15"
+        _ = try await store.insert(Streams(hr: [HRSample(ts: 1_000, bpm: 60), HRSample(ts: 1_001, bpm: 62)],
+                                           rr: [RRInterval(ts: 1_000, rrMs: 900)],
+                                           gravity: [GravitySample(ts: 1_000, x: 0, y: 0, z: 1)]), deviceId: dev)
+        _ = try await store.upsertMetricSeries([MetricPoint(day: day, key: "hrv", value: 58)], deviceId: dev)
+        _ = try await store.upsertDailyMetrics([DailyMetric(day: day, totalSleepMin: 450, efficiency: 0.9, deepMin: 60,
+            remMin: 90, lightMin: 300, disturbances: nil, restingHr: 52, avgHrv: 58, recovery: 60, strain: 30,
+            exerciseCount: 0)], deviceId: dev)
+        _ = try await store.upsertSleepSessions([CachedSleepSession(startTs: 1_000, endTs: 2_000, efficiency: 0.9,
+            restingHr: 52, avgHrv: 58, stagesJSON: nil)], deviceId: dev)
+        _ = try await store.upsertWorkouts([WorkoutRow(startTs: 1_000, endTs: 2_000, sport: "Running", source: "manual",
+            durationS: 1_000, energyKcal: nil, avgHr: nil, maxHr: nil, strain: nil, distanceM: nil, zonesJSON: nil,
+            notes: nil, steps: nil)], deviceId: dev)
+        _ = try await store.upsertAppleDaily([AppleDaily(day: day, steps: 4_000, activeKcal: nil, basalKcal: nil,
+            vo2max: nil, avgHr: nil, maxHr: nil, walkingHr: nil, weightKg: nil)], deviceId: dev)
+
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let holder = Task.detached { await store.holdActorForTest(entered: entered, release: release) }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "the actor was never taken")
+
+        let finished = DispatchSemaphore(value: 0)
+        let reads = Task.detached { () async throws -> [String: Int] in
+            defer { finished.signal() }
+            var rows: [String: Int] = [:]
+            rows["one metric"] = try await store.metricSeries(deviceId: dev, key: "hrv", from: day, to: day).count
+            rows["several metrics"] = try await store.metricSeries(deviceId: dev, keys: ["hrv", "x"], from: day, to: day).count
+            rows["every metric"] = try await store.metricSeries(deviceId: dev, from: day, to: day).count
+            rows["days"] = try await store.dailyMetrics(deviceId: dev, from: day, to: day).count
+            rows["nights"] = try await store.sleepSessions(deviceId: dev, from: 0, to: 9_999, limit: 10).count
+            rows["workouts"] = try await store.workouts(deviceId: dev, from: 0, to: 9_999, limit: 10).count
+            rows["apple days"] = try await store.appleDaily(deviceId: dev, from: day, to: day).count
+            rows["heart rate"] = try await store.hrSamples(deviceId: dev, from: 0, to: 9_999, limit: 10).count
+            rows["heart rate buckets"] = try await store.hrBuckets(deviceId: dev, from: 0, to: 9_999, bucketSeconds: 60).count
+            rows["heart rate fingerprint"] = try await store.hrFingerprint(deviceId: dev, from: 0, to: 9_999).count
+            rows["heart rate window"] = try await store.hrWindowStats(primaryId: dev, secondaryId: "other", from: 0, to: 9_999).n
+            rows["beats"] = try await store.rrIntervals(deviceId: dev, from: 0, to: 9_999, limit: 10).count
+            rows["movement"] = try await store.gravitySamples(deviceId: dev, from: 0, to: 9_999, limit: 10).count
+            return rows
+        }
+        let inTime = finished.wait(timeout: .now() + 5)
+        release.signal()
+        await holder.value
+        XCTAssertEqual(inTime, .success, "a screen read queued behind the store actor")
+        let rows = try await reads.value
+        XCTAssertEqual(rows, ["one metric": 1, "several metrics": 1, "every metric": 1, "days": 1, "nights": 1,
+                              "workouts": 1, "apple days": 1, "heart rate": 2, "heart rate buckets": 1,
+                              "heart rate fingerprint": 2, "heart rate window": 2, "beats": 1, "movement": 1])
+    }
+
+    /// A read issued right after a write returns must see it, on whichever connection it runs.
+    func testAReadAfterAWriteSeesIt() async throws {
+        let path = tempPath()
+        defer { removeDB(path) }
+        let store = try await WhoopStore(path: path)
+        for value in 1...50 {
+            _ = try await store.upsertMetricSeries([MetricPoint(day: "2026-11-15", key: "hrv", value: Double(value))],
+                                                   deviceId: "dev")
+            let read = try await store.metricSeries(deviceId: "dev", key: "hrv", from: "2026-11-15", to: "2026-11-15")
+            XCTAssertEqual(read.map(\.value), [Double(value)])
+        }
+    }
+}
+
+private extension WhoopStore {
+    /// Occupies the actor the way one long isolated read does.
+    func holdActorForTest(entered: DispatchSemaphore, release: DispatchSemaphore) {
+        entered.signal()
+        release.wait()
+    }
 }

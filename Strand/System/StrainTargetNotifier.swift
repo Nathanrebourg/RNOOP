@@ -58,14 +58,24 @@ enum StrainTargetNotifier {
     /// day marker advances only after an authorized post, so a notifications-denied day still notifies
     /// once they're re-enabled while the same day still shows the reached target (Android twin behaviour).
     static func onDayUpdate(day: String, dayStrain21: Double?, target21: Int?, enabled: Bool) {
+        onDayUpdate(day: day, dayStrain21: dayStrain21, target: target21.map(Double.init), custom: false, enabled: enabled)
+    }
+
+    /// Same once-a-day nudge, but the target may be the user's own adjustable Effort target (0.5 steps).
+    /// `custom` switches to copy that does not claim the target came from recovery.
+    static func onDayUpdate(day: String, dayStrain21: Double?, target: Double?, custom: Bool, enabled: Bool) {
         let d = UserDefaults.standard
         guard StrainTargetPolicy.shouldNotify(enabled: enabled,
                                               dayStrain: dayStrain21,
-                                              target: target21.map(Double.init),
+                                              target: target,
                                               lastNotifiedDay: d.string(forKey: lastDayKey),
                                               today: day) else { return }
         // Non-nil: shouldNotify above required a non-nil target before returning true.
-        let copy = StrainTargetPolicy.copy(target: target21!)
+        let value = target!
+        let copy: (title: String, body: String) = custom
+            ? (String(localized: "Effort target reached"),
+               String(localized: "You've reached your Effort target for today (\(value.formatted(.number.precision(.fractionLength(0...1)))))."))
+            : StrainTargetPolicy.copy(target: Int(value))
         let center = UNUserNotificationCenter.current()
         // Authorization is requested once via requestAuthorization() when the toggle is enabled; here we
         // only check status (no second system prompt) — the BatteryNotifier idiom.

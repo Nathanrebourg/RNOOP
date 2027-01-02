@@ -284,25 +284,25 @@ enum BodyVitalSigns {
             ? String(localized: "Skin Temp")
             : String(localized: "Skin Temp Δ")
         let skinFormat: (Double) -> String = { c in
-            SkinTempDisplay.numberString(c, kind: skinKind, fahrenheit: fahrenheit, decimals: 1)
+            UnitFormatter.localizedDecimal(SkinTempDisplay.numberString(c, kind: skinKind, fahrenheit: fahrenheit, decimals: 1))
         }
         // #1636: the deviation for THE DISPLAYED NIGHT — not the freshest one anywhere. A calibrating
         // night carries an absolute and no deviation, and reaching for the latest deviation there would
         // print a previous night's number under tonight's temperature.
         let skinSecondary: String? = skinAbsRow == nil ? nil
             : skinPoints.last(where: { $0.day == skinRow?.day }).map { dev in
-                let n = SkinTempDisplay.numberString(dev.value, kind: .deviation,
-                                                     fahrenheit: fahrenheit, decimals: 1)
+                let n = UnitFormatter.localizedDecimal(
+                    SkinTempDisplay.numberString(dev.value, kind: .deviation, fahrenheit: fahrenheit, decimals: 1))
                 return "\(n) \(SkinTempDisplay.unitSymbol(kind: .deviation, fahrenheit: fahrenheit))"
             }
 
-        return [
+        let readings: [BodyVitalReading] = [
             BodyVitalReading(
                 key: "resp",
                 label: String(localized: "Resp Rate"),
-                unit: "rpm",
+                unit: MetricDescriptor.unitLabel("rpm"),
                 value: respRow?.value,
-                format: { String(format: "%.1f", $0) },
+                format: { UnitFormatter.decimal($0) },
                 banding: VitalBands.band(
                     value: respRow?.value,
                     history: history(before: respRow?.day, respPoints),
@@ -433,6 +433,7 @@ enum BodyVitalSigns {
                 secondary: skinSecondary
             ),
         ]
+        return readings.filter { BloodOxygen.allows($0.key) }
     }
 
     /// The newest day any resolved reading was sourced from — drives the section's "Latest" trailing label.

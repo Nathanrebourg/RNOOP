@@ -43,8 +43,18 @@ struct MetricDescriptor: Identifiable, Hashable {
     private var isSkinTemp: Bool { key == "skin_temp" }
 
     func format(_ v: Double) -> String {
-        let n = decimals == 0 ? String(Int(v.rounded())) : String(format: "%.\(decimals)f", v)
-        return unit.isEmpty ? n : "\(n) \(unit)"
+        let n = UnitFormatter.decimal(v, decimals)
+        return unit.isEmpty ? n : "\(n) \(Self.unitLabel(unit))"
+    }
+
+    /// The units that are words, in the app's language ("20 ans"). Symbols (bpm, ms, %, kcal) are the same everywhere.
+    static func unitLabel(_ unit: String) -> String {
+        switch unit {
+        case "yrs": return String(localized: "yrs")
+        case "steps": return String(localized: "steps")
+        case "rpm": return String(localized: "rpm")
+        default: return unit
+        }
     }
 
     /// Effort-aware plain format (#268): the Effort metric's stored 0–100 value is shown on the selected
@@ -69,7 +79,8 @@ struct MetricDescriptor: Identifiable, Hashable {
             // #111 / #622: skin_temp is bimodal — absolute (import) vs ±deviation (live). Use
             // SkinTempDisplay so deviation units read "Δ°C" / "Δ°F" and stay signed.
             if isSkinTemp {
-                return SkinTempDisplay.format(v, fahrenheit: temperature == .fahrenheit, decimals: decimals)
+                return UnitFormatter.localizedDecimal(
+                    SkinTempDisplay.format(v, fahrenheit: temperature == .fahrenheit, decimals: decimals))
             }
             return UnitFormatter.temperatureFromCelsius(v, unit: temperature, decimals: decimals)
         default:    return isEffort ? format(v, effortScale: effortScale) : format(v)
@@ -100,14 +111,14 @@ struct MetricDescriptor: Identifiable, Hashable {
         switch unit {
         case "kg":  return UnitFormatter.massUnit(system)
         case "°C":  return UnitFormatter.temperatureUnit(temperature)
-        default:    return isEffort ? displayUnit(effortScale: effortScale) : unit
+        default:    return isEffort ? displayUnit(effortScale: effortScale) : Self.unitLabel(unit)
         }
     }
 
     /// The Effort metric's unit LABEL on the selected scale — "/100" or "/21" (#268). Non-Effort metrics
     /// return their stored label unchanged. Mirrors the Android `MetricSpec.displayUnit` swap.
     func displayUnit(effortScale: EffortScale) -> String {
-        guard isEffort else { return unit }
+        guard isEffort else { return Self.unitLabel(unit) }
         return "/" + UnitFormatter.effortScaleMax(effortScale)
     }
 }
@@ -117,7 +128,9 @@ struct MetricDescriptor: Identifiable, Hashable {
 enum MetricCatalog {
     static let categories = ["Heart", "Charge", "Rest", "Effort", "Health", "Nutrition", "Mind"]
 
-    static let all: [MetricDescriptor] = [
+    static let all: [MetricDescriptor] = listed.filter { BloodOxygen.allows($0.key) }
+
+    private static let listed: [MetricDescriptor] = [
         // ── Heart
         d("avg_hr", String(localized: "Average Heart Rate"), "Heart", "bpm", "my-whoop", "heart", 0, nil),
         d("max_hr", String(localized: "Max Heart Rate"), "Heart", "bpm", "my-whoop", "bolt.heart", 0, nil),
