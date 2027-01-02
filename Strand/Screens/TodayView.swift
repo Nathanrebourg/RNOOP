@@ -5352,12 +5352,12 @@ struct TodayView: View {
     /// carry chain) reads as an em-dash. The `Double?` sibling below stays for the deviation-only callers.
     static func skinTempCardValue(reading: SkinTempDisplay.Reading?, fahrenheit: Bool) -> String {
         guard let reading else { return "—" }
-        return SkinTempDisplay.formatReading(reading, fahrenheit: fahrenheit)
+        return UnitFormatter.localizedDecimal(SkinTempDisplay.formatReading(reading, fahrenheit: fahrenheit))
     }
 
     static func skinTempCardValue(_ value: Double?, fahrenheit: Bool) -> String {
         guard let value else { return "—" }
-        return SkinTempDisplay.format(value, fahrenheit: fahrenheit)
+        return UnitFormatter.localizedDecimal(SkinTempDisplay.format(value, fahrenheit: fahrenheit))
     }
 
     /// Pure copy/gate behind `buildingHint`, extracted so it can be unit-tested without a live view.

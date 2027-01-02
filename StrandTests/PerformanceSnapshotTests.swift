@@ -104,7 +104,8 @@ final class PerformanceSnapshotTests: XCTestCase {
         XCTAssertLessThanOrEqual(snapshot.availableVitals.count, 5)
     }
 
-    func testImportedOxygenRemainsAvailableWhenAComputedCandidateExists() async throws {
+    /// No page shows blood oxygen, so none receives it. The reading itself is not touched.
+    func testImportedOxygenStaysStoredAndReachesNoPage() async throws {
         let store = try await WhoopStore.inMemory()
         let repo = Repository(deviceId: Repository.whoopSource)
         repo.setStoreForTesting(store)
@@ -115,10 +116,10 @@ final class PerformanceSnapshotTests: XCTestCase {
                                                deviceId: Repository.appleHealthSource)
         let snapshot = await PerformanceSnapshotModel.capture(repo: repo,
             context: PerformanceContext(day: day, domain: .health)!)
-        let imported = PerformanceHomeData.importedOxygen(snapshot.series["spo2_imported"] ?? [], on: day)
-        XCTAssertEqual(imported?.value, 97)
-        XCTAssertEqual(imported?.source, Repository.appleHealthSource)
+        XCTAssertFalse(snapshot.series.keys.contains { $0.hasPrefix("spo2") })
         XCTAssertFalse(snapshot.vitals.contains { $0.key == "spo2" || $0.key == "spo2raw" })
+        let stored = try await store.metricSeries(deviceId: Repository.appleHealthSource, key: "spo2", from: day, to: day)
+        XCTAssertEqual(stored.map(\.value), [97])
     }
 
     func testSameDayAcrossScreensReusesSnapshotUntilRepositoryRefreshes() async throws {

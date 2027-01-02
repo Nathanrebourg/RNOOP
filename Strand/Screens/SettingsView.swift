@@ -1863,7 +1863,7 @@ struct SettingsView: View {
         liveSessionsCard
         // WHOOP 5/MG protocol research now lives in Test Centre. Everyday Settings no longer carries
         // a second copy; the persisted keys and reversible disable actions remain unchanged there.
-        if showFiveMGControls || model.repo.activeDeviceIsOura { spo2CandidateCard }
+        if BloodOxygen.isShown, showFiveMGControls || model.repo.activeDeviceIsOura { spo2CandidateCard }
         if model.repo.activeDeviceIsOura { ouraAllDayLiveHRCard }   // item 27
         sleepStagingCard
         rawSensorDiagnosticsCard

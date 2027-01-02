@@ -223,7 +223,7 @@ final class PerformanceSnapshotModel: ObservableObject {
     static let keys = ["sleep_performance", "sleep_consistency", "sleep_need_min", "sleep_debt_min",
                        "sleep_total_min", "sleep_efficiency", "hours_vs_needed_pct", "recovery", "strain",
                        "hrv", "rhr", "resp_rate", "steps", "steps_est", "hr_zones13_min",
-                       "hr_zones45_min", "strength_min", "stress", "skin_temp", "spo2", "active_kcal",
+                       "hr_zones45_min", "strength_min", "stress", "skin_temp", "active_kcal",
                        "fitness_age", "body_age", "vitality", "vo2max", "vo2max_est"]
 
     static let baselineKeys = ["hrv", "rhr", "resp_rate", "sleep_performance", "recovery", "strain",
@@ -302,28 +302,19 @@ final class PerformanceSnapshotModel: ObservableObject {
                 if values.count >= 4 { result.baselines[key] = values.reduce(0, +) / Double(values.count) }
             }
             // Apple steps and VO₂ are not WHOOP-compatible candidates in the generic resolver.
-            // For oxygen, keep imported readings separate from any computed candidate.
-            let appleByWindow = [context.lowerBound: ["steps", "spo2"], "0000-01-01": ["vo2max"]]
+            let appleByWindow = [context.lowerBound: ["steps"], "0000-01-01": ["vo2max"]]
             var appleResolved: [String: MetricSeriesResolution] = [:]
             for (from, keys) in appleByWindow {
                 appleResolved.merge(await repo.resolvedSeries(keys: keys, source: Repository.appleHealthSource,
                                                               from: from, to: context.day)) { current, _ in current }
             }
-            for key in ["steps", "vo2max", "spo2"] {
+            for key in ["steps", "vo2max"] {
                 let from = key == "vo2max" ? "0000-01-01" : context.lowerBound
                 let apple = appleResolved[key] ?? MetricSeriesResolution(requestedSource: Repository.appleHealthSource,
                     candidates: [], points: [], hadReadErrors: false)
                 result.hadReadErrors = result.hadReadErrors || apple.hadReadErrors
-                let primary = result.series[key] ?? []
-                if key == "spo2" {
-                    let imported = primary.filter { PerformanceHomeData.importedOxygen([$0], on: $0.day) != nil }
-                    let appleImported = apple.points.filter { PerformanceHomeData.importedOxygen([$0], on: $0.day) != nil }
-                    result.series["spo2_imported"] = PerformanceHomeData.merged(imported, fallback: appleImported,
-                                                                                  from: from, through: context.day)
-                } else {
-                    result.series[key] = PerformanceHomeData.merged(primary, fallback: apple.points,
-                                                                    from: from, through: context.day)
-                }
+                result.series[key] = PerformanceHomeData.merged(result.series[key] ?? [], fallback: apple.points,
+                                                                from: from, through: context.day)
             }
             if let store = await repo.storeHandle() {
                 do {

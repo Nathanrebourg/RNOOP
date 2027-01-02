@@ -158,7 +158,7 @@ struct XiaomiBandView: View {
     }
 
     private var pageItems: [PageItem] {
-        [
+        let items: [PageItem] = [
             .header("Heart & Vitals", "Cardiac"),
             .chart("Resting heart rate", "rhr", roseGradient, 40...90, { "\(Int($0.rounded())) bpm" }),
             .chart("Average heart rate", "avg_hr", roseGradient, 50...110, { "\(Int($0.rounded())) bpm" }),
@@ -181,6 +181,10 @@ struct XiaomiBandView: View {
             .chart("Stress", "stress", amberGradient, 0...100, { "\(Int($0.rounded()))" }),
             .chart("Vitality", "vitality", accentGradient, 0...100, { "\(Int($0.rounded()))" }),
         ]
+        return items.filter { item in
+            if case .chart(_, let key, _, _, _) = item { return BloodOxygen.allows(key) }
+            return true
+        }
     }
 
     private func rebuildWindowCache() {
@@ -348,8 +352,10 @@ struct XiaomiBandView: View {
                      aggregate: .mean, fmt: { durationString($0) })
             statTile(key: "sleep_score", label: "Sleep score", accent: StrandPalette.accent,
                      fmt: { "\(Int($0.rounded()))" })
-            statTile(key: "spo2", label: "Blood oxygen", accent: StrandPalette.metricCyan, unit: "%",
-                     fmt: { String(format: "%.0f", $0) })
+            if BloodOxygen.isShown {
+                statTile(key: "spo2", label: "Blood oxygen", accent: StrandPalette.metricCyan, unit: "%",
+                         fmt: { String(format: "%.0f", $0) })
+            }
             statTile(key: "stress", label: "Stress avg", accent: StrandPalette.metricAmber,
                      aggregate: .mean, fmt: { "\(Int($0.rounded()))" })
             statTile(key: "avg_hr", label: "Avg HR", accent: StrandPalette.metricRose, unit: "bpm",

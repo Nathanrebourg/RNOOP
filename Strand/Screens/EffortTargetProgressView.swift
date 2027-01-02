@@ -49,7 +49,7 @@ struct EffortTargetProgressView: View {
                 Stepper(value: Binding(get: { target },
                                        set: { targetsRaw = NroopEffortTarget.setting($0, day: today, in: targetsRaw) }),
                         in: NroopEffortTarget.range, step: 0.5) {
-                    Text("Target \(String(format: "%.1f", target)) / 21").font(StrandFont.subhead).monospacedDigit()
+                    Text("Target \(UnitFormatter.decimal(target)) / 21").font(StrandFont.subhead).monospacedDigit()
                 }
             }
             ZStack(alignment: .leading) {
@@ -65,9 +65,9 @@ struct EffortTargetProgressView: View {
             }
             .frame(height: 8)
             HStack {
-                stat(String(localized: "Current"), current.map { String(format: "%.1f", $0) } ?? "—")
-                stat(String(localized: "Target"), String(format: "%.1f", target))
-                stat(String(localized: "Remaining"), current.map { String(format: "%.1f", max(0, target - $0)) } ?? "—")
+                stat(String(localized: "Current"), current.map { UnitFormatter.decimal($0) } ?? "—")
+                stat(String(localized: "Target"), UnitFormatter.decimal(target))
+                stat(String(localized: "Remaining"), current.map { UnitFormatter.decimal(max(0, target - $0)) } ?? "—")
             }
             if let current, let minutes = minutesToTarget(current: current, target: target) {
                 Text("About \(minutes) min to reach your target at the pace of the last 10 minutes (estimate).")

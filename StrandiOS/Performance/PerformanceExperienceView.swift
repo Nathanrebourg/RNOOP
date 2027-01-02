@@ -729,12 +729,10 @@ struct PerformanceExperienceView: View {
         let age = key == "fitness_age" || key == "vitality" ? agePoint(snapshot, key: key) : nil
         let vo2 = key == "vo2max" ? vo2Point(snapshot) : nil
         let steps = key == "steps" ? stepsPoint(snapshot) : nil
-        let oxygen = key == "spo2" ? PerformanceHomeData.importedOxygen(snapshot.series["spo2_imported"] ?? [], on: day) : nil
         let formatKey = vo2?.sourceKey == "vo2max_est" ? "vo2max_est" : key
         let value = key == "stress" ? snapshot.stress :
             (key == "fitness_age" || key == "vitality" ? age?.value :
-                (key == "vo2max" ? vo2?.value : (key == "steps" ? steps?.value :
-                    (key == "spo2" ? oxygen?.value : snapshot.value(key)))))
+                (key == "vo2max" ? vo2?.value : (key == "steps" ? steps?.value : snapshot.value(key))))
         let caption: String
         if key == "fitness_age" || key == "vitality" {
             caption = age.map { PerformanceFormat.date($0.day) } ?? String(localized: "Measurement unavailable")
@@ -747,15 +745,12 @@ struct PerformanceExperienceView: View {
             caption = measurementCaption(value, note: steps?.sourceKey == "steps_est" ? String(localized: "Estimate") : nil)
         } else if key == "resp_rate", snapshot.source(key)?.hasSuffix("-noop") == true {
             caption = measurementCaption(value, note: String(localized: "Estimate"))
-        } else if key == "spo2" {
-            caption = oxygen == nil ? String(localized: "Not available via Bluetooth") :
-                [String(localized: "Imported"), String(localized: "Not available via Bluetooth")].joined(separator: " · ")
         } else {
             caption = card.subtitle
         }
         let route: TabRoute
         switch key {
-        case "vo2max", "active_kcal", "spo2": route = .health
+        case "vo2max", "active_kcal": route = .health
         case "steps": route = .metricSourced(key: "steps", source: MetricCatalog.combinedStepsSource)
         default: route = .performance(PerformanceContext(day: day, domain: .trend, metric: key)!)
         }
@@ -1067,18 +1062,18 @@ struct PerformanceExperienceView: View {
                     Stepper(value: Binding(get: { target },
                                            set: { effortTargetsRaw = NroopEffortTarget.setting($0, day: day, in: effortTargetsRaw) }),
                             in: NroopEffortTarget.range, step: 0.5) {
-                        Text("Target \(String(format: "%.1f", target)) / 21").font(StrandFont.title2).monospacedDigit()
+                        Text("Target \(PerformanceFormat.number(target, decimals: 1)) / 21").font(StrandFont.title2).monospacedDigit()
                             .foregroundStyle(PerformanceDesign.effort)
                     }
                     if let current {
                         ProgressView(value: min(current, 21), total: 21)
                             .tint(effortStatusColor(current: current, target: target))
-                        let remaining = String(format: "%.1f", max(0, target - current))
+                        let remaining = PerformanceFormat.number(max(0, target - current), decimals: 1)
                         Text("Remaining to reach your target: \(remaining)")
                             .font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
                     }
                     if customised, let suggested {
-                        Button("Use the suggestion (\(String(format: "%.1f", suggested)))") {
+                        Button("Use the suggestion (\(PerformanceFormat.number(suggested, decimals: 1)))") {
                             var values = NroopEffortTarget.parse(effortTargetsRaw)
                             values[day] = nil
                             effortTargetsRaw = NroopEffortTarget.encode(values)
@@ -1475,16 +1470,14 @@ struct PerformanceExperienceView: View {
     }
 
     private func healthContents(_ snapshot: PerformanceSnapshot) -> some View {
-        let oxygen = PerformanceHomeData.importedOxygen(snapshot.series["spo2_imported"] ?? [], on: day)
-        let availableCount = snapshot.availableVitals.count + (oxygen == nil ? 0 : 1)
-        return VStack(alignment: .leading, spacing: NoopMetrics.space4) {
+        VStack(alignment: .leading, spacing: NoopMetrics.space4) {
             Text("Health").font(StrandFont.title1)
             ageSummary(snapshot)
             stressMonitor(snapshot)
             Text("Health Monitor").font(StrandFont.headline)
             PerformancePanel {
                 VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                    Text("\(availableCount) available measurements").font(StrandFont.headline)
+                    Text("\(snapshot.availableVitals.count) available measurements").font(StrandFont.headline)
                     Text(snapshot.personalVitals.isEmpty ? String(localized: "Learning your personal reference") : String(localized: "\(snapshot.inPersonalRange) in your personal range"))
                         .font(StrandFont.subhead).foregroundStyle(StrandPalette.textSecondary)
                 }
@@ -1494,25 +1487,23 @@ struct PerformanceExperienceView: View {
                     ForEach(snapshot.vitals) { vital in
                         NavigationLink(value: TabRoute.performance(PerformanceContext(day: day, domain: .trend, metric: vital.key)!)) {
                             PerformanceMeasureRow(title: vital.label,
-                                                  value: vital.day == day ? (vital.formattedValue ?? "—") : "—",
+                                                  value: vital.day == day ? healthVitalValue(vital) : "—",
                                                   caption: healthVitalCaption(vital, snapshot: snapshot),
                                                   symbol: vital.banding.basis == .personal && vital.day == day ? (vital.banding.band == .inRange ? "checkmark.circle.fill" : "exclamationmark.circle.fill") : "circle.dashed")
                         }.buttonStyle(.plain)
-                        Divider()
+                        if vital.id != snapshot.vitals.last?.id { Divider() }
                     }
-                    NavigationLink(value: TabRoute.health) {
-                        PerformanceMeasureRow(title: String(localized: "Blood O₂"),
-                            value: PerformanceFormat.value("spo2", oxygen?.value),
-                            caption: oxygen == nil ? String(localized: "Not available via Bluetooth") :
-                                [String(localized: "Imported"), String(localized: "Not available via Bluetooth")].joined(separator: " · "),
-                            symbol: "drop")
-                    }.buttonStyle(.plain)
                 }
             }
             PerformanceCoachLink(context: context)
             NavigationLink { LongitudinalTrendsView(repo: repo).modifier(PerformanceLegacyContextReset()) } label: { Label("Long-term trends", systemImage: "chart.line.uptrend.xyaxis").font(StrandFont.subhead) }
             NavigationLink(value: TabRoute.health) { Label("All health tools", systemImage: "heart.text.square").font(StrandFont.subhead) }
         }
+    }
+
+    /// The respiratory rate reads as on Home, unit included.
+    private func healthVitalValue(_ vital: BodyVitalReading) -> String {
+        vital.key == "resp" ? PerformanceFormat.value("resp_rate", vital.value) : vital.formattedValue ?? "—"
     }
 
     private func healthVitalCaption(_ vital: BodyVitalReading, snapshot: PerformanceSnapshot) -> String {
@@ -1552,14 +1543,14 @@ struct PerformanceExperienceView: View {
                                                  center: .center, startRadius: 4, endRadius: 80))
                     Circle().strokeBorder(PerformanceDesign.recoveryHigh.opacity(0.6), lineWidth: 1.5)
                     VStack(spacing: 0) {
-                        Text(verbatim: String(format: "%.1f", fitnessAge)).font(StrandFont.display(44)).monospacedDigit()
+                        Text(verbatim: PerformanceFormat.number(fitnessAge, decimals: 1)).font(StrandFont.display(44)).monospacedDigit()
                         Text("NROOP estimate").font(StrandFont.overline).foregroundStyle(StrandPalette.textSecondary)
                     }
                 }
                 .frame(width: 150, height: 150)
                 if profile.age > 0 {
                     let diff = Double(profile.age) - fitnessAge
-                    let diffText = String(format: "%.1f", abs(diff))
+                    let diffText = PerformanceFormat.number(abs(diff), decimals: 1)
                     Text(diff >= 0 ? String(localized: "\(diffText) years below your age (\(profile.age))")
                                    : String(localized: "\(diffText) years above your age (\(profile.age))"))
                         .font(StrandFont.subhead).foregroundStyle(diff >= 0 ? PerformanceDesign.recoveryHigh : PerformanceDesign.recoveryMedium)
@@ -1577,8 +1568,10 @@ struct PerformanceExperienceView: View {
         let temperature = UnitPrefs.resolveTemperature(system: UnitSystem(rawValue: unitPreference) ?? .metric,
                                                        override: temperaturePreference)
         let skin = snapshot.value("skin_temp_delta")
-        let skinValue = skin.map { SkinTempDisplay.formatReading(.init(value: $0, kind: .deviation),
-                                                                   fahrenheit: temperature == .fahrenheit) } ?? "—"
+        let skinValue = skin.map {
+            UnitFormatter.localizedDecimal(SkinTempDisplay.formatReading(.init(value: $0, kind: .deviation),
+                                                                         fahrenheit: temperature == .fahrenheit))
+        } ?? "—"
         // Apple Health respiratory samples are not necessarily nocturnal.
         let respiratorySource = snapshot.source("resp_rate")
         let respiratory = respiratorySource == Repository.appleHealthSource ? nil : snapshot.value("resp_rate")

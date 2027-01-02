@@ -98,6 +98,11 @@ struct AppleWatchAboutView: View {
                     detail: String(localized: "Trend only where supported, and Apple removed the SpO₂ sensor from the newest US units, so on those it simply isn't there. NOOP shows nothing rather than a fake reading.")),
     ]
 
+    /// Without blood oxygen where the app shows none (`BloodOxygen`).
+    private var shownMetrics: [WatchMetric] {
+        metrics.filter { BloodOxygen.isShown || $0.icon != "drop.degreesign" }
+    }
+
     var body: some View {
         ScreenScaffold(title: "About Apple Watch data",
                        subtitle: "What your watch is great at, where it's lighter than a chest strap, and how sure NOOP is.",
@@ -106,7 +111,7 @@ struct AppleWatchAboutView: View {
                 introCard
                 capabilityCard
                 hrvCard
-                spo2Card
+                if BloodOxygen.isShown { spo2Card }
                 if let onStartSetup {
                     startCard(onStartSetup)
                 }
@@ -160,7 +165,7 @@ struct AppleWatchAboutView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(metrics.enumerated()), id: \.element.id) { index, item in
+                    ForEach(Array(shownMetrics.enumerated()), id: \.element.id) { index, item in
                         if index > 0 {
                             Divider().overlay(StrandPalette.hairline)
                                 .padding(.vertical, 12)

@@ -122,10 +122,10 @@ enum DashboardCard: String, CaseIterable, Identifiable {
         switch self {
         case .hrv:         return "ms"
         case .restingHr:   return "bpm"
-        case .respiratory: return "rpm"
+        case .respiratory: return MetricDescriptor.unitLabel("rpm")
         case .steps, .stepsAverage30: return ""
         case .stress:      return ""
-        case .fitnessAge:  return "yrs"
+        case .fitnessAge:  return MetricDescriptor.unitLabel("yrs")
         case .vo2max:      return ""    // the estimated VO₂max number alone; ml/kg/min is too long for a tile
         case .vitality:    return ""
         case .bloodOxygen: return ""    // value carries the % itself
@@ -146,7 +146,10 @@ enum DashboardCard: String, CaseIterable, Identifiable {
     ]
 
     /// Canonical order used to list the disabled remainder in the editor.
-    static let canonicalOrder: [DashboardCard] = allCases
+    static let canonicalOrder: [DashboardCard] = allCases.filter(\.isShown)
+
+    /// False for a card this platform does not show, even when a saved layout names it.
+    var isShown: Bool { self != .bloodOxygen || BloodOxygen.isShown }
 }
 
 /// Display-only persistence for the "Your cards" dashboard selection. Holds an ORDERED list of the enabled
@@ -195,7 +198,7 @@ enum DashboardCardPrefs {
         var seen = Set<DashboardCard>()
         var result: [DashboardCard] = []
         for token in ids {
-            if let c = DashboardCard(rawValue: token), seen.insert(c).inserted {
+            if let c = DashboardCard(rawValue: token), c.isShown, seen.insert(c).inserted {
                 result.append(c)
             }
         }

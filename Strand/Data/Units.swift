@@ -167,7 +167,8 @@ enum UnitPrefs {
 ///
 /// The conversion factors are pinned by `UnitFormatterTests` — a wrong factor can't ship silently.
 /// Nothing here reads UserDefaults: callers pass the resolved `UnitSystem` / `TemperatureUnit` in, which
-/// keeps the formatter trivially testable and side-effect free.
+/// keeps the formatter trivially testable and side-effect free. Only the decimal separator follows the
+/// language the app runs in.
 enum UnitFormatter {
 
     // MARK: Factors (single source of truth — tests pin these exact numbers)
@@ -288,8 +289,8 @@ enum UnitFormatter {
     /// Format an ABSOLUTE temperature in CELSIUS. Metric: "33.4 °C". Imperial: "92.1 °F".
     static func temperatureFromCelsius(_ c: Double, unit: TemperatureUnit, decimals: Int = 1) -> String {
         switch unit {
-        case .celsius:    return decimalString(c, decimals) + " °C"
-        case .fahrenheit: return decimalString(celsiusToFahrenheit(c), decimals) + " °F"
+        case .celsius:    return decimal(c, decimals) + " °C"
+        case .fahrenheit: return decimal(celsiusToFahrenheit(c), decimals) + " °F"
         }
     }
 
@@ -304,8 +305,8 @@ enum UnitFormatter {
     /// 9/5 but does NOT add the +32 offset — that would be wrong for a difference.
     static func temperatureDeltaFromCelsius(_ dc: Double, unit: TemperatureUnit, decimals: Int = 1) -> String {
         switch unit {
-        case .celsius:    return decimalString(dc, decimals) + " °C"
-        case .fahrenheit: return decimalString(celsiusDeltaToFahrenheit(dc), decimals) + " °F"
+        case .celsius:    return decimal(dc, decimals) + " °C"
+        case .fahrenheit: return decimal(celsiusDeltaToFahrenheit(dc), decimals) + " °F"
         }
     }
 
@@ -365,9 +366,18 @@ enum UnitFormatter {
 
     // MARK: Helpers
 
-    private static func oneDecimal(_ v: Double) -> String { String(format: "%.1f", v) }
+    private static func oneDecimal(_ v: Double) -> String { decimal(v) }
 
-    private static func decimalString(_ v: Double, _ decimals: Int) -> String {
-        decimals == 0 ? "\(Int(v.rounded()))" : String(format: "%.\(decimals)f", v)
+    /// A figure as the app's language writes it: "14,5" in French, "14.5" in English. Only the separator depends on
+    /// it. `String(format:locale:)` would also round a half another way, and show 7.6 in one place and 7.7 in another.
+    static func decimal(_ v: Double, _ decimals: Int = 1, locale: Locale = AppClock.activeLocale) -> String {
+        decimals == 0 ? "\(Int(v.rounded()))" : localizedDecimal(String(format: "%.\(decimals)f", v), locale: locale)
+    }
+
+    /// The same for a figure a package has already written with a point ("+0.3 Δ°C"). Its format is shared with
+    /// Android and pinned by tests there, so the separator is changed here.
+    static func localizedDecimal(_ text: String, locale: Locale = AppClock.activeLocale) -> String {
+        guard let separator = locale.decimalSeparator, separator != "." else { return text }
+        return text.replacingOccurrences(of: ".", with: separator)
     }
 }

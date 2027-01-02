@@ -82,7 +82,7 @@ enum PerformanceFormat {
         if descriptor.unit == "kg" || descriptor.unit == "°C" {
             return descriptor.format(value, system: system, temperature: temperature, effortScale: effortScale)
         }
-        let unit = descriptor.key == "resp_rate" ? String(localized: "breaths/min") : descriptor.unit == "steps" ? String(localized: "steps") : descriptor.unit
+        let unit = descriptor.key == "resp_rate" ? String(localized: "breaths/min") : MetricDescriptor.unitLabel(descriptor.unit)
         return number(value, decimals: descriptor.decimals) + (unit.isEmpty ? "" : " " + unit)
     }
     /// The same figure over a bar or a point, where only a percentage and a converted unit are written out.
